@@ -17,7 +17,7 @@ public class LocalVariableValidator {
     public void validate(String[] localsToCapture, int injectionLine, boolean shiftAfter) {
         if (localsToCapture.length == 0) return;
 
-        Map<String, Integer> localVarSlots = getLocalVarSlots();
+        Map<String, Integer> localVarSlots = LocalVariableTable.slotsByName(method);
         List<String> missing = new ArrayList<>();
         List<String> notInScope = new ArrayList<>();
 
@@ -119,18 +119,6 @@ public class LocalVariableValidator {
             }
         }
         return -1;
-    }
-
-    private Map<String, Integer> getLocalVarSlots() {
-        Map<String, Integer> slots = new HashMap<>();
-        if (method.localVariables != null) {
-            for (LocalVariableNode lv : method.localVariables) {
-                if (!lv.name.equals("this")) {
-                    slots.put(lv.name, lv.index);
-                }
-            }
-        }
-        return slots;
     }
 
     private IllegalStateException buildException(List<String> missing, List<String> notInScope,

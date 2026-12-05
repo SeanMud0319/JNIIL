@@ -383,7 +383,7 @@ public class MethodInfoCodeGenerator {
                         false
                 ));
             } else {
-                Map<String, Integer> localVarSlots = getLocalVarSlots();
+                Map<String, Integer> localVarSlots = LocalVariableTable.slotsByName(targetMethod);
                 Integer slot = localVarSlots.get(parsed.original);
                 if (slot != null) {
                     list.add(new VarInsnNode(Opcodes.ALOAD, infoVar));
@@ -518,8 +518,8 @@ public class MethodInfoCodeGenerator {
                 TypeConverter.unbox(list, varType);
                 list.add(new VarInsnNode(varType.getOpcode(Opcodes.ISTORE), slot));
             } else {
-                Map<String, Integer> localVarSlots = getLocalVarSlots();
-                Map<String, Type> localVarTypes = getLocalVarTypes();
+                Map<String, Integer> localVarSlots = LocalVariableTable.slotsByName(targetMethod);
+                Map<String, Type> localVarTypes = LocalVariableTable.typesByName(targetMethod);
                 Integer slot = localVarSlots.get(parsed.original);
                 Type varType = localVarTypes.get(parsed.original);
                 if (slot == null || varType == null) continue;
@@ -603,18 +603,6 @@ public class MethodInfoCodeGenerator {
         }
     }
 
-    private Map<String, Type> getLocalVarTypes() {
-        Map<String, Type> types = new HashMap<>();
-        if (targetMethod.localVariables != null) {
-            for (LocalVariableNode lv : targetMethod.localVariables) {
-                if (!lv.name.equals("this")) {
-                    types.put(lv.name, Type.getType(lv.desc));
-                }
-            }
-        }
-        return types;
-    }
-
     private boolean[] getParameterFinalFlags() {
         Type[] argTypes = Type.getArgumentTypes(targetMethod.desc);
         boolean[] isFinal = new boolean[argTypes.length];
@@ -627,18 +615,6 @@ public class MethodInfoCodeGenerator {
         }
 
         return isFinal;
-    }
-
-    private Map<String, Integer> getLocalVarSlots() {
-        Map<String, Integer> slots = new HashMap<>();
-        if (targetMethod.localVariables != null) {
-            for (LocalVariableNode lv : targetMethod.localVariables) {
-                if (!lv.name.equals("this")) {
-                    slots.put(lv.name, lv.index);
-                }
-            }
-        }
-        return slots;
     }
 
     private String getMethodDescriptor(Method method) {

@@ -122,26 +122,14 @@ public class TypeConverter {
         }
     }
 
+    /**
+     * Resolves the type of a local slot.
+     *
+     * @see LocalVariableTable#typeOfSlot(MethodNode, int)
+     */
     public static Type getLocalVarType(MethodNode method, int slot) {
-        if (method.localVariables != null) {
-            for (LocalVariableNode lv : method.localVariables) {
-                if (lv.index == slot) {
-                    return Type.getType(lv.desc);
-                }
-            }
-        }
-
-        Type[] argTypes = Type.getArgumentTypes(method.desc);
-        int paramIndex = (method.access & Opcodes.ACC_STATIC) != 0 ? 0 : 1;
-
-        for (Type argType : argTypes) {
-            if (paramIndex == slot) return argType;
-            paramIndex += argType.getSize();
-        }
-
-        return null;
+        return LocalVariableTable.typeOfSlot(method, slot);
     }
-
     public static void castAndReturn(InsnList list, String className, String methodName, String methodDesc) {
         Type returnType = Type.getReturnType(methodDesc);
         if (returnType.getSort() == Type.VOID) {

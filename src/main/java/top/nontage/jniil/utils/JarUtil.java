@@ -36,17 +36,7 @@ public class JarUtil {
             throw new IOException("Class byte not found: " + clazz.getName());
         }
         try (InputStream is = raw) {
-            return readAllBytes(is);
+            return InjectionUtil.readAllBytes(is);
         }
-    }
-
-    private static byte[] readAllBytes(InputStream is) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buffer = new byte[4096];
-        int n;
-        while ((n = is.read(buffer)) != -1) {
-            baos.write(buffer, 0, n);
-        }
-        return baos.toByteArray();
     }
 }

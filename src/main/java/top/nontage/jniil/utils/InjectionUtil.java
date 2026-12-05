@@ -127,35 +127,40 @@ public class InjectionUtil {
         }
     }
 
-    // Return the original bytes of the class in file
+    /**
+     * Reads a stream to its end (Java 8 compatible replacement for {@code InputStream.readAllBytes}).
+     */
+    public static byte[] readAllBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] data = new byte[4096];
+        int nRead;
+        while ((nRead = in.read(data, 0, data.length)) != -1) {
+            buffer.write(data, 0, nRead);
+        }
+        buffer.flush();
+        return buffer.toByteArray();
+    }
+
+    // Return the bytes of the class as found on disk
     public static byte[] getClassBytes(String className) throws IOException {
         String path = className.replace('.', '/') + ".class";
         try (InputStream in = ClassLoader.getSystemClassLoader().getResourceAsStream(path)) {
             if (in == null) throw new IOException("Class not found: " + path);
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] data = new byte[4096];
-            int nRead;
-            while ((nRead = in.read(data, 0, data.length)) != -1) {
-                buffer.write(data, 0, nRead);
-            }
-            buffer.flush();
-            return buffer.toByteArray();
+            return readAllBytes(in);
         }
     }
 
-    // Return the original bytes of the class in file
+    // Return the bytes of the class as found on disk
     public static byte[] getClassBytes(Class<?> clazz) throws IOException {
         String path = clazz.getName().replace('.', '/') + ".class";
-        try (InputStream in = clazz.getClassLoader().getResourceAsStream(path)) {
-            if (in == null) throw new IOException("Class not found: " + path);
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] data = new byte[4096];
-            int nRead;
-            while ((nRead = in.read(data, 0, data.length)) != -1) {
-                buffer.write(data, 0, nRead);
-            }
-            buffer.flush();
-            return buffer.toByteArray();
+        ClassLoader loader = clazz.getClassLoader();
+        // Bootstrap classes have a null classloader.
+        InputStream raw = loader != null
+                ? loader.getResourceAsStream(path)
+                : ClassLoader.getSystemResourceAsStream(path);
+        if (raw == null) throw new IOException("Class not found: " + path);
+        try (InputStream in = raw) {
+            return readAllBytes(in);
         }
     }
 

@@ -116,8 +116,25 @@ test {
     exclude '**/BootstrapTest.class'
 }
 
+// Run the tests on the JVM that runs Gradle, not on the Java 8 toolchain configured above.
+//
+// MODE.NATIVE goes through JvmContext, whose native library resolves libinstrument.so from the
+// JAVA_HOME environment variable instead of the running JVM's java.home. When the Gradle JVM is newer
+// than the forked test JVM, that loads the wrong libinstrument.so and Agent_OnAttach fails; on Linux
+// the error is "Native forceLoadAgent failed: -2", which is what made every install()-based suite fail
+// on ubuntu in CI (the matrix JDK is JAVA_HOME, while the tests were forked on the Java 8 toolchain).
+// Compilation still targets Java 8 through the toolchain, and `-PtestJvm=<version>` can still pin a
+// specific test JVM.
+def testLaunchers = project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService)
+def gradleJvmVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion)
+tasks.withType(Test).configureEach {
+    javaLauncher = testLaunchers.launcherFor {
+        languageVersion = gradleJvmVersion
+    }
+}
+
 // Optional: run the test JVMs on another toolchain, e.g. `./gradlew test -PtestJvm=21`.
-// The default stays Java 8 (which is what CI uses), so nothing changes unless the property is given.
+// The default is the JVM running Gradle (see above), so nothing changes unless the property is given.
 // It exists because JdkAccess has two code paths (sun.misc.Unsafe on 8, jdk.internal.misc.Unsafe on
 // 9+ and up) and the newer one can only be exercised by a newer JVM.
 if (project.hasProperty('testJvm')) {

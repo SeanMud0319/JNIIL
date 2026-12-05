@@ -226,6 +226,22 @@ Before the rewrite, `--sun-misc-unsafe-memory-access=deny` failed while acquirin
 (`UnsupportedOperationException: staticFieldOffset`) and `--illegal-native-access=deny` made
 `MODE.NATIVE` unusable.
 
+### Known limitation: `MODE.NATIVE` and `JAVA_HOME` on Linux
+
+`jvm-context` 1.0.0 resolves `libinstrument.so` from the **`JAVA_HOME` environment variable**, not from
+the running JVM's `java.home`. If `JAVA_HOME` points at a different JDK than the JVM that calls
+`install()`, the wrong `libinstrument.so` is loaded, `Agent_OnAttach` returns `-2`, and JNIIL reports
+`MODE.NATIVE is not available on this platform (…)`. Windows is not affected.
+
+Consequences:
+
+- On Linux, start the process with `JAVA_HOME` pointing at the JDK that runs it (containers usually do
+  this already).
+- The test suite therefore runs on the JVM that runs Gradle instead of on the Java 8 toolchain
+  (`build.gradle` sets `javaLauncher` to the Gradle JVM); the compiled output still targets Java 8.
+- Where `JAVA_HOME` cannot be controlled, use `MODE.ATTACH_API` (needs
+  `-Djdk.attach.allowAttachSelf=true`).
+
 ### Default / App ClassLoader
 
 - `top.nontage.jniil.accessor.*`

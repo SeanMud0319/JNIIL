@@ -1,5 +1,6 @@
 package top.nontage.jniil.injector.functional.internal;
 
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
 
@@ -46,13 +47,27 @@ public class LocalVariableValidator {
 
         for (LocalVariableNode lv : method.localVariables) {
             if (lv.name.equals(localName)) {
-                if (line == -1) return lv.start == null;
+                // @Before: only method parameters exist at method entry. Their LVT range does not
+                // start at a placeholder label, so the old "start == null" check could never be true.
+                if (line == -1) return isMethodParameter(lv.index);
                 if (line == Integer.MAX_VALUE) return true;
 
                 int startLine = getLineNumberOfLabel(lv.start);
                 int endLine = getLineNumberOfLabel(lv.end);
                 return line >= startLine && line < endLine;
             }
+        }
+        return false;
+    }
+
+    /**
+     * @return true if the given slot holds one of the method's parameters
+     */
+    private boolean isMethodParameter(int slot) {
+        int current = (method.access & Opcodes.ACC_STATIC) != 0 ? 0 : 1;
+        for (Type paramType : Type.getArgumentTypes(method.desc)) {
+            if (current == slot) return true;
+            current += paramType.getSize();
         }
         return false;
     }

@@ -21,6 +21,11 @@ public class MethodInfoCodeGenerator {
     private final String[] localsToCapture;
     private final boolean isOverwrite;
 
+    /**
+     * Constructors cannot hand out {@code this} before super() and cannot return early.
+     */
+    private final boolean isConstructor;
+
     public MethodInfoCodeGenerator(Method injectionMethod, ClassNode targetClass, MethodNode targetMethod,
                                    boolean isTargetStatic, String[] localsToCapture, boolean isOverwrite) {
         this.injectionMethod = injectionMethod;
@@ -29,6 +34,7 @@ public class MethodInfoCodeGenerator {
         this.isTargetStatic = isTargetStatic;
         this.localsToCapture = localsToCapture;
         this.isOverwrite = isOverwrite;
+        this.isConstructor = "<init>".equals(targetMethod.name);
     }
 
     public InsnList generate() {
@@ -39,7 +45,11 @@ public class MethodInfoCodeGenerator {
         callInjectionMethod(list, infoVar);
         writeBackArguments(list, infoVar);
         writeBackLocals(list, infoVar);
-        handleCancellation(list, infoVar);
+        // A constructor must run super() before returning; an early return would produce an
+        // uninitialized object, so cancellation is not honoured inside <init>.
+        if (!isConstructor) {
+            handleCancellation(list, infoVar);
+        }
         if (isOverwrite) {
             appendDefaultReturn(list);
         }
@@ -319,7 +329,9 @@ public class MethodInfoCodeGenerator {
         list.add(new TypeInsnNode(Opcodes.NEW, methodInfoClass));
         list.add(new InsnNode(Opcodes.DUP));
 
-        if (isTargetStatic) {
+        if (isTargetStatic || isConstructor) {
+            // A constructor's `this` is uninitialized until super()/this() returns, so it must not be
+            // used here (that would be a VerifyError). Expose null as the instance instead.
             list.add(new InsnNode(Opcodes.ACONST_NULL));
         } else {
             list.add(new VarInsnNode(Opcodes.ALOAD, 0));

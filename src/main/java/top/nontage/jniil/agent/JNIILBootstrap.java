@@ -160,30 +160,31 @@ public class JNIILBootstrap {
             });
         }
 
-        synchronized (JNIILBootstrap.class) {
-            if (instrumentation != null) return;
-            switch (mode) {
-                case ATTACH_API:
-                    attachSelf();
-                    break;
-                case NATIVE:
-                    instrumentation = getInstrumentationNatively();
-                    break;
-            }
-        }
-
         try {
-            /*
-             * Bootstrap-only lookup: succeeds exactly when JNIIL is already defined in the bootstrap
-             * classloader, i.e. install() already ran (possibly from an agent entry point).
-             *
-             * If a JNIIL class had been loaded by a child classloader instead, this lookup throws
-             * ClassNotFoundException and the install path below runs - and JNIILPokaYoke then reports
-             * the "core class in the wrong classloader" problem with full context.
-             */
-            Class.forName("top.nontage.jniil.JNIIL", false, null);
-            return;
-        } catch (ClassNotFoundException ignored) {
+            synchronized (JNIILBootstrap.class) {
+                if (instrumentation != null) return;
+                switch (mode) {
+                    case ATTACH_API:
+                        attachSelf();
+                        break;
+                    case NATIVE:
+                        instrumentation = getInstrumentationNatively();
+                        break;
+                }
+            }
+
+            try {
+                /*
+                 * Bootstrap-only lookup: succeeds exactly when JNIIL is already defined in the bootstrap
+                 * classloader, i.e. install() already ran (possibly from an agent entry point).
+                 *
+                 * If a JNIIL class had been loaded by a child classloader instead, this lookup throws
+                 * ClassNotFoundException and the install path below runs - and JNIILPokaYoke then reports
+                 * the "core class in the wrong classloader" problem with full context.
+                 */
+                Class.forName("top.nontage.jniil.JNIIL", false, null);
+                return;
+            } catch (ClassNotFoundException ignored) {
             try {
 
                 /*
@@ -239,16 +240,7 @@ public class JNIILBootstrap {
                 // loader before call verify.
                 JNIIL.setInstrumentation(instrumentation);
                 JNIILPokaYoke.verifyAndInitialize(instrumentation);
-
-                // Set back System.err
-                if (origErr != null) {
-                    System.setErr(origErr);
-                }
             } catch (Throwable throwable) {
-                if (origErr != null) {
-                    System.setErr(origErr);
-                }
-
                 // Reset the "already installed" flag: it was set before the bootstrap work ran, so
                 // without this a failed attempt would make every later install() a silent no-op and
                 // leave the JVM without the JNIIL core classes.
@@ -265,6 +257,13 @@ public class JNIILBootstrap {
                             .append("JNIILBootstrap.install(MODE.NATIVE, true, true)");
                 }
                 throw new IllegalStateException(message.toString(), throwable);
+            }
+            }
+        } finally {
+            // Every exit path restores the real stderr: earlier versions leaked the filtered stream when
+            // install() returned early or threw before reaching the restore.
+            if (origErr != null) {
+                System.setErr(origErr);
             }
         }
     }

@@ -14,16 +14,19 @@ import java.lang.instrument.IllegalClassFormatException;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class LocalVariableTableFiller {
     private final Instrumentation inst = JNIIL.getInstrumentation();
 
     public byte[] fillLocalVariableNames(final Class<?> targetClass, boolean debug) throws UnmodifiableClassException {
-        final byte[][] transformedBytes = new byte[1][];
+        final AtomicReference<byte[]> transformedBytes = new AtomicReference<>();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
 
         ClassFileTransformer transformer = (loader, className, classBeingRedefined,
                                             protectionDomain, classfileBuffer) -> {
-            if (!classBeingRedefined.equals(targetClass)) return null;
+            // classBeingRedefined is null while a class is being *loaded*; only react to our target.
+            if (targetClass != classBeingRedefined) return null;
 
             try {
                 byte[] bytes = InjectionCacheProxy.contains(className) ?
@@ -110,22 +113,33 @@ public class LocalVariableTableFiller {
 
                 ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
                 classNode.accept(cw);
-                transformedBytes[0] = cw.toByteArray();
-                return transformedBytes[0];
+                byte[] result = cw.toByteArray();
+                transformedBytes.set(result);
+                return result;
 
-            } catch (Exception e) {
-                throw new RuntimeException("Failed to fill Local Variable Table: ", e);
+            } catch (Throwable e) {
+                // Remember the cause: exceptions thrown from a transformer are swallowed by the JVM
+                // and would surface later as a generic "retransform did nothing" failure.
+                failure.set(e);
+                return null;
             }
         };
 
-        inst.addTransformer(transformer, true);
-        inst.retransformClasses(targetClass);
-        inst.removeTransformer(transformer);
+        try {
+            inst.addTransformer(transformer, true);
+            inst.retransformClasses(targetClass);
+        } finally {
+            inst.removeTransformer(transformer);
+        }
 
-        if (transformedBytes[0] == null)
+        if (failure.get() != null) {
+            throw new RuntimeException("Failed to fill Local Variable Table for " + targetClass.getName(), failure.get());
+        }
+        byte[] result = transformedBytes.get();
+        if (result == null)
             throw new RuntimeException("Failed to generate transformed bytecode for class: " + targetClass.getName());
 
-        return transformedBytes[0];
+        return result;
     }
 
     private String inferVarTypeDesc(MethodNode mn, int slot) {

@@ -27,10 +27,15 @@ public class JarUtil {
 
     private static byte[] getClassBytes(Class<?> clazz) throws IOException {
         String className = clazz.getName().replace('.', '/') + ".class";
-        try (InputStream is = clazz.getClassLoader().getResourceAsStream(className)) {
-            if (is == null) {
-                throw new IOException("Class byte not found: " + clazz.getName());
-            }
+        ClassLoader loader = clazz.getClassLoader();
+        // Bootstrap classes (the very classes this library mostly touches) have a null classloader.
+        InputStream raw = loader != null
+                ? loader.getResourceAsStream(className)
+                : ClassLoader.getSystemResourceAsStream(className);
+        if (raw == null) {
+            throw new IOException("Class byte not found: " + clazz.getName());
+        }
+        try (InputStream is = raw) {
             return readAllBytes(is);
         }
     }

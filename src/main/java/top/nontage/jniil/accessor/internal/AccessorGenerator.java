@@ -361,22 +361,38 @@ public class AccessorGenerator {
         mv.visitEnd();
     }
 
+    /**
+     * Unboxes an {@code Object} argument into the primitive the target method expects.
+     *
+     * <p>The {@code CHECKCAST} is required: the stack slot is statically {@code Object} (the accessor
+     * interface declares it that way), and invoking {@code Integer.intValue()} on an {@code Object}
+     * without narrowing it first is a {@code VerifyError} on the hidden-class path
+     * ({@code Bad type on operand stack} on JDK 9+).</p>
+     */
     private static void unboxPrimitive(MethodVisitor mv, Class<?> primitiveType) {
         if (primitiveType == int.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Integer");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I", false);
         } else if (primitiveType == long.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Long");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Long", "longValue", "()J", false);
         } else if (primitiveType == double.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Double");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Double", "doubleValue", "()D", false);
         } else if (primitiveType == float.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Float");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Float", "floatValue", "()F", false);
         } else if (primitiveType == boolean.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Boolean");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false);
         } else if (primitiveType == byte.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Byte");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Byte", "byteValue", "()B", false);
         } else if (primitiveType == char.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Character");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Character", "charValue", "()C", false);
         } else if (primitiveType == short.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Short");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Short", "shortValue", "()S", false);
         }
     }

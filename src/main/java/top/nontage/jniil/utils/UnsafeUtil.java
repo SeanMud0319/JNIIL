@@ -654,20 +654,6 @@ public class UnsafeUtil {
         return JdkAccess.mode();
     }
 
-    /**
-     * Grants native access (JEP 472) to this JVM's unnamed modules.
-     *
-     * <p>From JDK 24 onwards {@code System.load}/{@code loadLibrary} from an unnamed module warns, and
-     * later releases deny it, unless {@code --enable-native-access} was passed. This is the
-     * programmatic equivalent, so JNIIL can load its native instrumentation bridge without any
-     * command-line flag.</p>
-     *
-     * @param caller class whose module is enabled when the newer "all unnamed" helper is unavailable
-     */
-    public static void prepareNativeAccess(Class<?> caller) {
-        JdkAccess.prepareNativeAccess(caller);
-    }
-
     private static boolean arrayContains(String[] array, String target) {
         for (String s : array) {
             if (s.equals(target)) return true;

@@ -54,8 +54,13 @@ import java.util.Base64;
  * <p>Member names are resolved at runtime instead of being hard-coded: {@code getObject} became
  * {@code getReference} in JDK 17, and {@code arrayBaseOffset} changed its return type from
  * {@code int} to {@code long} in JDK 26.</p>
+ *
+ * <p><b>Not public API.</b> The class is {@code public} only because {@code JNIILBootstrap} has to
+ * enable native access before the bootstrap jar is appended, and that class lives in another package
+ * and is loaded by the application class loader. Everything except
+ * {@link #prepareNativeAccess(Class)} is package-private.</p>
  */
-final class JdkAccess {
+public final class JdkAccess {
 
     private static final String BRIDGE_CLASS = "sun.misc.JNIILAccess";
 
@@ -102,6 +107,8 @@ final class JdkAccess {
     private static MethodHandle mhEnableNativeAccess;
     private static MethodHandle mhEnableNativeAccessAllUnnamed;
     private static boolean nativeAccessPrepared;
+    private static boolean initialized;
+    private static MethodHandles.Lookup implLookup;
 
     /**
      * Reason the internal Unsafe is unavailable. Kept so a failure is never reported as the old,
@@ -124,38 +131,66 @@ final class JdkAccess {
      * first (fails on Java 17+ without {@code --add-opens}), then {@code sun.misc.Unsafe}.</p>
      */
     static MethodHandles.Lookup resolveImplLookup(Unsafe unsafe) {
-        sunUnsafe = unsafe;
+        if (unsafe != null) sunUnsafe = unsafe;
         mode = "sun.misc.Unsafe (Java " + DebugUtil.getJavaVersion() + ")";
         if (DebugUtil.getJavaVersion() >= 9) {
             try {
                 Object lookup = bridge().getMethod("implLookup").invoke(null);
-                return (MethodHandles.Lookup) lookup;
+                implLookup = (MethodHandles.Lookup) lookup;
+                return implLookup;
             } catch (Throwable t) {
                 bridgeFailure = unwrap(t);
             }
         }
-        return legacyImplLookup(unsafe);
+        Unsafe fallback = sunUnsafe != null ? sunUnsafe : findSunMiscUnsafe();
+        implLookup = legacyImplLookup(fallback);
+        return implLookup;
     }
 
     /**
-     * Binds the internal Unsafe (when available) and the module helpers.
+     * Binds the internal Unsafe (when available) and the module helpers. Idempotent: both
+     * {@code UnsafeUtil}'s static initializer and {@link #prepareNativeAccess(Class)} can call it, and
+     * the one that comes first wins.
      *
-     * @param implLookup the trusted lookup resolved by {@link #resolveImplLookup(Unsafe)}
+     * @param unsafe     the {@code sun.misc.Unsafe} instance to fall back to, may be {@code null}
+     * @param lookup     the trusted lookup resolved by {@link #resolveImplLookup(Unsafe)}, may be {@code null}
      */
-    static void init(Unsafe unsafe, MethodHandles.Lookup implLookup) {
-        sunUnsafe = unsafe;
-        if (DebugUtil.getJavaVersion() < 9) {
-            return;
+    static void init(Unsafe unsafe, MethodHandles.Lookup lookup) {
+        if (unsafe != null) sunUnsafe = unsafe;
+        if (initialized) return;
+        synchronized (JdkAccess.class) {
+            if (initialized) return;
+            try {
+                if (sunUnsafe == null) sunUnsafe = findSunMiscUnsafe();
+                if (lookup == null) lookup = resolveImplLookup(sunUnsafe);
+                if (DebugUtil.getJavaVersion() >= 9) {
+                    try {
+                        Object internal = bridge().getMethod("unsafe").invoke(null);
+                        bindMemory(lookup, internal);
+                        bindNativeAccess(lookup);
+                        mode = "jdk.internal.misc.Unsafe (Java " + DebugUtil.getJavaVersion() + ")";
+                    } catch (Throwable t) {
+                        internalUnsafe = null;
+                        if (bridgeFailure == null) bridgeFailure = unwrap(t);
+                        warnRestrictedFallback();
+                    }
+                }
+            } finally {
+                initialized = true;
+            }
         }
+    }
+
+    /** Resolves {@code sun.misc.Unsafe.theUnsafe}; only needed when nothing else supplied the instance. */
+    private static Unsafe findSunMiscUnsafe() {
         try {
-            Object internal = bridge().getMethod("unsafe").invoke(null);
-            bindMemory(implLookup, internal);
-            bindNativeAccess(implLookup);
-            mode = "jdk.internal.misc.Unsafe (Java " + DebugUtil.getJavaVersion() + ")";
+            Class<?> type = Class.forName("sun.misc.Unsafe");
+            Field field = type.getDeclaredField("theUnsafe");
+            field.setAccessible(true); // sun.misc is open on Java 9+, and Java 8 has no module checks
+            return (Unsafe) field.get(null);
         } catch (Throwable t) {
-            internalUnsafe = null;
-            if (bridgeFailure == null) bridgeFailure = unwrap(t);
-            warnRestrictedFallback();
+            bridgeFailure = t;
+            return null;
         }
     }
 
@@ -335,9 +370,16 @@ final class JdkAccess {
      * {@code --enable-native-access}, and later releases deny it. Enabling it programmatically is the
      * supported equivalent of the command-line flag, so no start-up argument is required.</p>
      *
+     * <p>This is called by {@code JNIILBootstrap.install()} <b>before</b> the bootstrap jar is
+     * appended, i.e. while the application class loader is still the only one that can see JNIIL. That
+     * is why this class is public and why it initializes itself: touching {@code UnsafeUtil} at that
+     * point would load it in the application class loader, and its private nested types would then be
+     * resolved from the bootstrap loader once {@code install()} appends the jar
+     * ({@code IllegalAccessError: failed to access class UnsafeUtil$FieldKey}).</p>
+     *
      * @param caller class whose module is enabled when the "all unnamed" helper is missing
      */
-    static void prepareNativeAccess(Class<?> caller) {
+    public static void prepareNativeAccess(Class<?> caller) {
         if (nativeAccessPrepared) return;
         synchronized (JdkAccess.class) {
             if (nativeAccessPrepared) return;
@@ -346,6 +388,7 @@ final class JdkAccess {
                 // JEP 472 is only enforced from JDK 24 onwards.
                 return;
             }
+            init(sunUnsafe, implLookup);
             if (mhEnableNativeAccessAllUnnamed != null) {
                 try {
                     mhEnableNativeAccessAllUnnamed.invokeExact();

@@ -3,6 +3,7 @@ package top.nontage.jniil.agent;
 import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.utils.DebugUtil;
 import top.nontage.jniil.utils.InjectionUtil;
+import top.nontage.jniil.utils.JdkAccess;
 import top.nontage.jniil.utils.UnsafeUtil;
 import top.nontage.jvmcontext.JvmContext;
 
@@ -176,11 +177,15 @@ public class JNIILBootstrap {
              * MODE.NATIVE and the bundled native library load inside the block below. On Java 24+ this
              * replaces --enable-native-access=ALL-UNNAMED, so no start-up flag is required anymore.
              *
-             * NOTE: this runs before the bootstrap jar is appended, so it is the application-classloader
-             * copy of UnsafeUtil/JdkAccess that does the work. The bridge it defines is a bootstrap
-             * class, so the copy that JNIIL core later loads reuses it instead of defining a second one.
+             * CRITICAL: this runs before the bootstrap jar is appended, so it must not touch a class
+             * that is kept in the filtered bootstrap jar (UnsafeUtil, JNIIL, monitor, ...): loading one
+             * of those in the application class loader now would make its private nested types resolve
+             * from the bootstrap loader after the append, which fails with
+             * "IllegalAccessError: failed to access class UnsafeUtil$FieldKey". JdkAccess is the only
+             * exception: it is self-contained, and the bridge it defines is a bootstrap class, so the
+             * copy created later by the bootstrap loader reuses it.
              */
-            UnsafeUtil.prepareNativeAccess(JNIILBootstrap.class);
+            JdkAccess.prepareNativeAccess(JNIILBootstrap.class);
 
             synchronized (JNIILBootstrap.class) {
                 if (instrumentation != null) return;

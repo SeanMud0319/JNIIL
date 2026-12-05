@@ -28,7 +28,7 @@ public final class InvocationMonitor {
     private static final Map<Executable, List<InvocationListener>> LISTENERS = new ConcurrentHashMap<>();
     private static final Map<String, Executable> KEY_TO_EXECUTABLE = new ConcurrentHashMap<>();
     private static final List<ClassMatcher> CLASS_MATCHERS = new CopyOnWriteArrayList<>();
-    private static final ThreadLocal<CallerSnapshot> SNAPSHOT = ThreadLocal.withInitial(CallerSnapshot::new);
+    private static final Object HOOK_LOCK = new Object();
     private static final ThreadLocal<Class<?>> SKIP_TARGET_HOLDER = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> IN_HOOK = ThreadLocal.withInitial(() -> false);
     private static Method getCallerMethod8;
@@ -67,17 +67,29 @@ public final class InvocationMonitor {
     private static InvocationListener register(Executable target, InvocationListener listener) {
         String key = getExecutableKey(target);
         KEY_TO_EXECUTABLE.putIfAbsent(key, target);
+        ensureHooked(target);
+        LISTENERS.get(target).add(listener);
+        return listener;
+    }
 
-        List<InvocationListener> listeners = LISTENERS.computeIfAbsent(target, k -> {
+    /**
+     * Hooks the executable exactly once.
+     *
+     * <p>The redefinition is expensive and must not run twice for the same executable, so it happens
+     * outside {@code computeIfAbsent} under a dedicated lock.</p>
+     */
+    private static void ensureHooked(Executable target) {
+        if (LISTENERS.containsKey(target)) return;
+
+        synchronized (HOOK_LOCK) {
+            if (LISTENERS.containsKey(target)) return;
             try {
-                hookExecutable(k);
+                hookExecutable(target);
             } catch (Exception e) {
                 throw new RuntimeException("Failed to hook executable: " + target, e);
             }
-            return new CopyOnWriteArrayList<>();
-        });
-        listeners.add(listener);
-        return listener;
+            LISTENERS.put(target, new CopyOnWriteArrayList<>());
+        }
     }
 
     public static ClassMatcher matchClass(Class<?> clazz) {
@@ -111,14 +123,7 @@ public final class InvocationMonitor {
                     if (matcher.matchesMethod(method)) {
                         String key = getExecutableKey(method);
                         KEY_TO_EXECUTABLE.putIfAbsent(key, method);
-                        if (!LISTENERS.containsKey(method)) {
-                            try {
-                                hookExecutable(method);
-                                LISTENERS.put(method, new CopyOnWriteArrayList<>());
-                            } catch (Exception e) {
-                                throw new RuntimeException("Failed to hook executable: ", e);
-                            }
-                        }
+                        ensureHooked(method);
                         LISTENERS.get(method).addAll(matcherListeners);
                     }
                 }
@@ -127,14 +132,7 @@ public final class InvocationMonitor {
                     if (matcher.matchesConstructor(constructor)) {
                         String key = getExecutableKey(constructor);
                         KEY_TO_EXECUTABLE.putIfAbsent(key, constructor);
-                        if (!LISTENERS.containsKey(constructor)) {
-                            try {
-                                hookExecutable(constructor);
-                                LISTENERS.put(constructor, new CopyOnWriteArrayList<>());
-                            } catch (Exception e) {
-                                throw new RuntimeException("Failed to hook executable: ", e);
-                            }
-                        }
+                        ensureHooked(constructor);
                         LISTENERS.get(constructor).addAll(matcherListeners);
                     }
                 }
@@ -150,15 +148,15 @@ public final class InvocationMonitor {
 
     public static void registerAllMethods(Class<?> targetClass, InvocationListener listener) {
         for (Method method : targetClass.getDeclaredMethods()) {
-            register(method, (callerDetail, target, exec, args, control) ->
-                    listener.onInvoke(callerDetail, target, method, args, control));
+            // No wrapper lambda: dispatch() already hands the correct Executable to the listener, and a
+            // wrapper would make the listener impossible to unregister.
+            register(method, listener);
         }
     }
 
     public static void registerAllConstructors(Class<?> targetClass, InvocationListener listener) {
         for (Constructor<?> constructor : targetClass.getDeclaredConstructors()) {
-            register(constructor, (callerDetail, target, exec, args, control) ->
-                    listener.onInvoke(callerDetail, target, constructor, args, control));
+            register(constructor, listener);
         }
     }
 
@@ -175,6 +173,18 @@ public final class InvocationMonitor {
         if (listeners != null) {
             listeners.remove(listener);
         }
+    }
+
+    /**
+     * Removes every listener and matcher.
+     *
+     * <p>The dispatch call already injected into the affected classes stays (bytecode is not
+     * reverted), but with no listeners registered it becomes a no-op.</p>
+     */
+    public static void reset() {
+        LISTENERS.clear();
+        KEY_TO_EXECUTABLE.clear();
+        CLASS_MATCHERS.clear();
     }
 
     public static InvocationControl dispatch(String key, Object target, Object[] args) {
@@ -215,7 +225,7 @@ public final class InvocationMonitor {
             e.printStackTrace();
             return new InvocationControl();
         } finally {
-            IN_HOOK.set(false);
+            IN_HOOK.remove();
         }
     }
 
@@ -355,19 +365,10 @@ public final class InvocationMonitor {
     }
 
     private static CallerDetail getCaller(Class<?> skipClass) throws Exception {
-        CallerSnapshot snap = SNAPSHOT.get();
-        StackTraceElement[] stack = Thread.currentThread().getStackTrace();
-        int currentDepth = stack.length;
-        String fingerprint = (currentDepth > 4) ? stack[4].getClassName() : "";
-
-        if (snap.lastCaller != null && currentDepth == snap.lastStackDepth
-                && snap.lastTargetClass == skipClass && fingerprint.equals(snap.lastFingerprint)) {
-            return snap.lastCaller;
-        }
-
         CallerDetail result = null;
 
         if (isLegacy) {
+            StackTraceElement[] stack = Thread.currentThread().getStackTrace();
             for (int i = 3; i < stack.length; i++) {
                 StackTraceElement frame = stack[i];
                 String cn = frame.getClassName();
@@ -396,23 +397,20 @@ public final class InvocationMonitor {
         if (result == null) {
             result = new CallerDetail(skipClass, "unknown");
         }
-
-        snap.lastCaller = result;
-        snap.lastStackDepth = currentDepth;
-        snap.lastTargetClass = skipClass;
-        snap.lastFingerprint = fingerprint;
-
         return result;
     }
 
     private static boolean isFramework(String cn) {
+        // Match proxy classes by their documented package names, not by the substring "Proxy", which
+        // used to swallow any user class whose name happened to contain it.
         return cn.equals("top.nontage.jniil.monitor.InvocationMonitor") ||
                 cn.startsWith("java.lang.StackWalker") ||
                 cn.startsWith("java.lang.reflect.") ||
                 cn.startsWith("jdk.internal.reflect.") ||
                 cn.startsWith("sun.reflect.") ||
                 cn.startsWith("java.lang.Thread") ||
-                cn.contains("Proxy");
+                cn.startsWith("com.sun.proxy.") ||
+                cn.startsWith("jdk.proxy");
     }
 
     private static void redefineClass(Class<?> clazz, byte[] bytecode) throws UnmodifiableClassException, ClassNotFoundException {
@@ -427,12 +425,5 @@ public final class InvocationMonitor {
 
     private static Executable findExecutableByKey(String key) {
         return KEY_TO_EXECUTABLE.get(key);
-    }
-
-    private static class CallerSnapshot {
-        CallerDetail lastCaller;
-        Class<?> lastTargetClass;
-        int lastStackDepth;
-        String lastFingerprint;
     }
 }

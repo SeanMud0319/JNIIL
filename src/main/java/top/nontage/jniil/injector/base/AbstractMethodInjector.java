@@ -127,7 +127,7 @@ public abstract class AbstractMethodInjector {
         }
 
         ClassPool pool = prepareClassPool();
-        ClassLoader loader = getTargetLoader(info).unwarp();
+        ClassLoader loader = getTargetLoader(info).unwrap();
 
         if (info.defaultLoader) {
             pool.insertClassPath(new LoaderClassPath(loader));

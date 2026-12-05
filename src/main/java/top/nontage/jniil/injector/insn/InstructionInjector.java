@@ -63,7 +63,7 @@ public class InstructionInjector extends AbstractMethodInjector {
         }
 
         TargetInfo info = extractTargetInfo(insnInjectable, applyMethod);
-        ClassLoader loader = getTargetLoader(info).unwarp();
+        ClassLoader loader = getTargetLoader(info).unwrap();
         Class<?> targetClass = Class.forName(info.typeName, true, loader);
 
         InstructionInjector.CachedClass cached = getCachedClass(info.typeName, targetClass);

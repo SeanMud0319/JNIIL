@@ -59,7 +59,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
             checkMethod(method);
 
             TargetInfo info = extractTargetInfo(funInjectable, method);
-            ClassLoader loader = getTargetLoader(info).unwarp();
+            ClassLoader loader = getTargetLoader(info).unwrap();
             // false: resolving a target must not run its static initializer before we instrument it.
             Class<?> targetClass = Class.forName(info.typeName, false, loader);
 

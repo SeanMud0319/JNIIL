@@ -32,7 +32,7 @@ public class JarFileClassPath implements ClassPath, Closeable {
     @Override
     public InputStream openClassfile(String classname) throws NotFoundException {
         try {
-            String path = classname.replace('.', '/') + ".class";
+            String path = ClassPathSupport.resourceName(classname);
             JarEntry entry = jarFile.getJarEntry(path);
             if (entry == null) return null;
             return jarFile.getInputStream(entry);
@@ -44,7 +44,7 @@ public class JarFileClassPath implements ClassPath, Closeable {
     @Override
     public URL find(String classname) {
         try {
-            String path = classname.replace('.', '/') + ".class";
+            String path = ClassPathSupport.resourceName(classname);
             JarEntry entry = jarFile.getJarEntry(path);
             if (entry == null) return null;
             // Encode the entry path and let File.toURI() produce a properly escaped file URL.

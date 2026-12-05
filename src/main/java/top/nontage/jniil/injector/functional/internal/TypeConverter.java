@@ -147,18 +147,37 @@ public class TypeConverter {
         }
     }
 
+    /**
+     * Pushes a constant int with the smallest valid instruction.
+     *
+     * <p>{@code BIPUSH} alone only encodes a signed byte, so array sizes / indexes above 127 used to
+     * be truncated into negative values.</p>
+     */
+    public static AbstractInsnNode loadIntConst(int value) {
+        if (value >= -1 && value <= 5) {
+            return new InsnNode(Opcodes.ICONST_0 + value);
+        }
+        if (value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE) {
+            return new IntInsnNode(Opcodes.BIPUSH, value);
+        }
+        if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
+            return new IntInsnNode(Opcodes.SIPUSH, value);
+        }
+        return new LdcInsnNode(value);
+    }
+
     public static InsnList loadArgsArray(MethodNode method) {
         InsnList list = new InsnList();
         Type[] argTypes = Type.getArgumentTypes(method.desc);
         boolean isStatic = (method.access & Opcodes.ACC_STATIC) != 0;
         int localIndex = isStatic ? 0 : 1;
 
-        list.add(new IntInsnNode(Opcodes.BIPUSH, argTypes.length));
+        list.add(loadIntConst(argTypes.length));
         list.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
 
         for (int i = 0; i < argTypes.length; i++) {
             list.add(new InsnNode(Opcodes.DUP));
-            list.add(new IntInsnNode(Opcodes.BIPUSH, i));
+            list.add(loadIntConst(i));
             loadLocalVar(list, method, localIndex);
             list.add(new InsnNode(Opcodes.AASTORE));
             localIndex += argTypes[i].getSize();

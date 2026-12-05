@@ -87,7 +87,7 @@ public final class InvocationMonitor {
     public static ClassMatcher matchClass(String className) {
         ClassMatcher matcher = new ClassMatcher(className);
         CLASS_MATCHERS.add(matcher);
-        if (!className.contains("*") && !className.contains("/**") && !className.contains("/*")) {
+        if (!className.contains("*")) {
             try {
                 Class<?> clazz = Class.forName(className);
                 applyMatchersToClass(clazz);

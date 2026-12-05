@@ -90,8 +90,12 @@ public class ShadowBootstrap {
         // fields stay writable when the JVM denies sun.misc.Unsafe memory access.
         MethodHandle unsafeSetter = UnsafeUtil.unsafeSetter(fieldType);
         if (isStatic) {
-            // putX(Object base, long offset, ValueType value) -> (ValueType) -> void
-            unsafeSetter = unsafeSetter.bindTo(staticFieldBase).bindTo(fieldOffset);
+            // (Object base, long offset, ValueType value) -> (ValueType) -> void
+            // insertArguments, not bindTo: an offset is a long and bindTo only accepts a leading
+            // reference parameter, so the old chain threw "no leading reference parameter" for every
+            // static @Mutable field.
+            unsafeSetter = unsafeSetter.bindTo(staticFieldBase);
+            unsafeSetter = MethodHandles.insertArguments(unsafeSetter, 0, fieldOffset);
         } else {
             // putX(Object instance, long offset, ValueType value) -> (Object instance, ValueType value) -> void
             unsafeSetter = MethodHandles.insertArguments(unsafeSetter, 1, fieldOffset);

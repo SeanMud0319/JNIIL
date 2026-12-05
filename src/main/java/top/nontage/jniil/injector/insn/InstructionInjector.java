@@ -24,11 +24,56 @@ public class InstructionInjector extends AbstractMethodInjector {
     private final Function<ClassReader, ClassWriter> writerFactory;
 
     public InstructionInjector() {
-        this.writerFactory = cr -> new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES);
+        // COMPUTE_FRAMES asks ASM to resolve type hierarchies. Its default implementation only sees
+        // classes visible to the ASM classloader, which fails for plugin/module targets, so fall back
+        // to the target's own classloader (see FrameWriter below).
+        this.writerFactory = FrameWriter::new;
     }
 
     public InstructionInjector(Function<ClassReader, ClassWriter> writerFactory) {
         this.writerFactory = writerFactory;
+    }
+
+    /**
+     * {@link ClassWriter} that resolves common super classes through the classloader of the class being
+     * transformed instead of only through ASM's own loader.
+     */
+    private static final class FrameWriter extends ClassWriter {
+        FrameWriter(ClassReader reader) {
+            super(reader, ClassWriter.COMPUTE_FRAMES);
+        }
+
+        @Override
+        protected String getCommonSuperClass(String type1, String type2) {
+            try {
+                return super.getCommonSuperClass(type1, type2);
+            } catch (Throwable ignored) {
+                // fall through to the loader-aware resolution below
+            }
+            try {
+                Class<?> c1 = load(type1);
+                Class<?> c2 = load(type2);
+                if (c1.isAssignableFrom(c2)) return c1.getName().replace('.', '/');
+                if (c2.isAssignableFrom(c1)) return c2.getName().replace('.', '/');
+                Class<?> parent = c1.getSuperclass();
+                while (parent != null && !parent.isAssignableFrom(c2)) {
+                    parent = parent.getSuperclass();
+                }
+                return parent == null ? "java/lang/Object" : parent.getName().replace('.', '/');
+            } catch (Throwable ignored) {
+                // Object is always a valid (if conservative) answer.
+                return "java/lang/Object";
+            }
+        }
+
+        private Class<?> load(String internalName) throws ClassNotFoundException {
+            String name = internalName.replace('/', '.');
+            try {
+                return Class.forName(name, false, ClassLoader.getSystemClassLoader());
+            } catch (ClassNotFoundException e) {
+                return Class.forName(name, false, Thread.currentThread().getContextClassLoader());
+            }
+        }
     }
 
     // You can see there's many things similar to FunctionalInjector, but in runtime, there are in different classloader so we can't direct access their member

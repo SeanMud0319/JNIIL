@@ -327,7 +327,8 @@ public abstract class AbstractMethodInjector {
         }
 
         if (overwrite != null) {
-            if (!src.startsWith("{") && !src.endsWith("}")) {
+            String trimmed = src.trim();
+            if (!(trimmed.startsWith("{") && trimmed.endsWith("}"))) {
                 src = "{" + src + "}";
             }
             ctMethod.setBody(src);

@@ -9,12 +9,14 @@ import org.objectweb.asm.commons.Method;
 public class InvocationMethodAdapter extends AdviceAdapter {
     private final String methodKey;
     private final Type returnType;
+    private final Type[] argumentTypes;
     private final boolean isConstructor;
 
     protected InvocationMethodAdapter(int api, MethodVisitor mv, int access, String name, String desc, String methodKey) {
         super(api, mv, access, name, desc);
         this.methodKey = methodKey;
         this.returnType = Type.getReturnType(desc);
+        this.argumentTypes = Type.getArgumentTypes(desc);
         this.isConstructor = "<init>".equals(name);
     }
 
@@ -29,6 +31,10 @@ public class InvocationMethodAdapter extends AdviceAdapter {
         }
 
         loadArgArray();
+        // Keep the array so listener modifications can be written back into the real arguments.
+        int argsLocal = newLocal(Type.getType("[Ljava/lang/Object;"));
+        dup();
+        storeLocal(argsLocal);
 
         invokeStatic(Type.getType("Ltop/nontage/jniil/monitor/InvocationMonitor;"),
                 new Method("dispatch",
@@ -42,6 +48,11 @@ public class InvocationMethodAdapter extends AdviceAdapter {
         ifZCmp(EQ, notCancelled);
 
         if (isConstructor) {
+            pop();
+            returnValue();
+        } else if (returnType.getSort() == Type.VOID) {
+            // A void method has no value to override: returning early is enough. Previously the
+            // override value was pushed here and left on the stack, which is invalid bytecode.
             pop();
             returnValue();
         } else {
@@ -59,18 +70,28 @@ public class InvocationMethodAdapter extends AdviceAdapter {
             returnValue();
 
             mark(noReturnValue);
-            if (returnType.getSort() == Type.VOID) {
-                pop();
-                returnValue();
-            } else {
-                pop();
-                pushDefaultValue(returnType);
-                returnValue();
-            }
+            pop();
+            pushDefaultValue(returnType);
+            returnValue();
         }
 
         mark(notCancelled);
         pop();
+        writeBackArguments(argsLocal);
+    }
+
+    /**
+     * Copies the (possibly modified) argument array back into the method's real locals so
+     * {@code args[i] = ...} inside a listener actually changes the invocation.
+     */
+    private void writeBackArguments(int argsLocal) {
+        for (int i = 0; i < argumentTypes.length; i++) {
+            loadLocal(argsLocal);
+            push(i);
+            arrayLoad(Type.getType(Object.class));
+            unbox(argumentTypes[i]);
+            storeArg(i);
+        }
     }
 
     private void pushDefaultValue(Type type) {

@@ -19,6 +19,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -32,20 +33,20 @@ import java.util.zip.ZipOutputStream;
  *
  * <h3>Requirements &amp; JVM Compatibility</h3>
  * <ul>
- *   <li><b>Java 8 (JDK only)</b> — Requires <code>tools.jar</code> to be present.
+ *   <li><b>Java 8 (JDK only)</b> ??Requires <code>tools.jar</code> to be present.
  *       If running under a JRE, this class will attempt to load <code>../lib/tools.jar</code>
  *       manually. Actual availability depends on whether the runtime distribution includes it.
  *   </li>
  *
- *   <li><b>Java 9+</b> — Requires the JVM to provide the <code>jdk.attach</code> module.
+ *   <li><b>Java 9+</b> ??Requires the JVM to provide the <code>jdk.attach</code> module.
  *       Most full JDK distributions include it; minimal or stripped-down runtimes do not.
  *   </li>
  *
- *   <li><b>Java 9+</b> — Self-attach requires the following system property:
+ *   <li><b>Java 9+</b> ??Self-attach requires the following system property:
  *       <pre>-Djdk.attach.allowAttachSelf=true</pre>
  *   </li>
  *
- *   <li><b>Java 9+</b> — Some JVMs also require opening internal modules:
+ *   <li><b>Java 9+</b> ??Some JVMs also require opening internal modules:
  *       <pre>
  *       --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
  *       --add-opens java.base/sun.management=ALL-UNNAMED
@@ -88,12 +89,12 @@ import java.util.zip.ZipOutputStream;
  *
  * <h3>Platform Notes</h3>
  * <ul>
- *   <li><b>Linux</b> — Attaching to the current process may be blocked by kernel security
+ *   <li><b>Linux</b> ??Attaching to the current process may be blocked by kernel security
  *       restrictions. If attachment fails with <code>IOException</code>, ensure that
  *       <code>/proc/sys/kernel/yama/ptrace_scope</code> is set to <code>0</code>.
  *   </li>
  *
- *   <li><b>macOS</b> — SIP (System Integrity Protection) may interfere with attaching in
+ *   <li><b>macOS</b> ??SIP (System Integrity Protection) may interfere with attaching in
  *       restricted environments such as system Java installations or sandboxed processes.
  *   </li>
  * </ul>
@@ -120,6 +121,12 @@ public class JNIILBootstrap {
     }
 
     private static volatile Instrumentation instrumentation;
+
+    /**
+     * Kept alive on purpose: the bootstrap classloader reads classes out of this jar lazily, so it must
+     * not be garbage collected (and closed) while the JVM is running.
+     */
+    private static JarFile bootstrapJarFile;
 
     // Default install method.
     public static void install(MODE mode) {
@@ -174,7 +181,7 @@ public class JNIILBootstrap {
                                 "Solution: Move JNIILBootstrap.install() to the very first line of your main() method.\n" +
                                 "Example:\n" +
                                 "  public static void main(String[] args) throws Exception {\n" +
-                                "      JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);  // ← FIRST!\n" +
+                                "      JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);  // ??FIRST!\n" +
                                 "      // ... your code ...\n" +
                                 "  }\n"
                 );
@@ -189,9 +196,12 @@ public class JNIILBootstrap {
                  * Keep this block minimal and avoid referencing external libraries.
                  */
                 File jar = LibraryJarFinder.getLibraryJar();
-                BootstrapJarBuilder.deleteTempJar("jniil-bootstrap-filtered");
+                BootstrapJarBuilder.cleanupTempJars();
                 File filtered = BootstrapJarBuilder.createFilteredBootstrapJar(jar);
-                instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(filtered));
+                // The JVM keeps the jar open for the lifetime of the process: hold a reference so it is
+                // not finalized (and closed) while classes are still being loaded from it.
+                bootstrapJarFile = new JarFile(filtered);
+                instrumentation.appendToBootstrapClassLoaderSearch(bootstrapJarFile);
 
                 /*
                  * OpenJDK Unsafe memory-access restrictions (JEP 471 / JEP 498):
@@ -260,7 +270,7 @@ public class JNIILBootstrap {
         JNIILBootstrap.instrumentation = instrumentation;
     }
 
-    // Its work on my machine java 8 ~ 26 :)
+    // Resolves the Attach API class across the supported Java versions (8 through 26).
     private static Class<?> getVirtualMachineClass() {
 
         // First try: already available
@@ -284,7 +294,7 @@ public class JNIILBootstrap {
         } catch (Throwable ignored) {
         }
 
-        // Java 9+: Module System (fuck you)
+        // Java 9+: module system
         try {
             Class<?> moduleLayerClass = Class.forName("java.lang.ModuleLayer");
             Object bootLayer = moduleLayerClass.getMethod("boot").invoke(null);
@@ -306,28 +316,45 @@ public class JNIILBootstrap {
         throw new IllegalStateException("VirtualMachine not available");
     }
 
-    // attach api is gay
     private static void attachSelf() {
+        Path jarPath = null;
+        Object vm = null;
+        Class<?> vmClass;
         try {
             byte[] agentBytes = generateTempAgent();
-            Path jarPath = createAgentJar(agentBytes);
+            jarPath = createAgentJar(agentBytes);
             String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
-            Class<?> vmClass = getVirtualMachineClass();
-            Object vm = vmClass.getMethod("attach", String.class).invoke(null, pid);
+            vmClass = getVirtualMachineClass();
+            vm = vmClass.getMethod("attach", String.class).invoke(null, pid);
             vmClass.getMethod("loadAgent", String.class).invoke(vm, jarPath.toAbsolutePath().toString());
-            vmClass.getMethod("detach").invoke(vm);
-            int wait = 0;
-            while (instrumentation == null && wait < 2000) {
-                Thread.sleep(1);
-                wait++;
+
+            // Wait for agentmain -> setInstrumentation(), with a real deadline instead of a loop count.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (instrumentation == null && System.nanoTime() < deadline) {
+                Thread.sleep(10);
             }
 
             if (instrumentation == null) {
-                throw new IllegalStateException("agentmain did not provide instrumentation");
+                throw new IllegalStateException("agentmain did not provide instrumentation within 10s");
             }
-
         } catch (Exception e) {
             throw new RuntimeException(e);
+        } finally {
+            if (vm != null) {
+                try {
+                    vmClass = vm.getClass();
+                    vmClass.getMethod("detach").invoke(vm);
+                } catch (Exception ignored) {
+                    // detaching is best effort; the instrumentation (if obtained) is already valid
+                }
+            }
+            if (jarPath != null) {
+                try {
+                    Files.deleteIfExists(jarPath);
+                } catch (IOException e) {
+                    System.err.println("[JNIIL] Could not delete the temporary agent jar " + jarPath + ": " + e);
+                }
+            }
         }
     }
 

@@ -93,7 +93,7 @@ public class JNIIL {
     }
 
     public static void setFunctionalVerifyToggle(boolean flag) {
-        functionalVerifyToggle = false;
+        functionalVerifyToggle = flag;
     }
 
     public static boolean isFunctionalVerifyToggle() {

@@ -401,6 +401,15 @@ public class UnsafeUtil {
         registerFilterInternal(containingClass, methodNames, "registerMethodsToFilter");
     }
 
+    /**
+     * Creates an instance, preferring the real constructor with the given parameters.
+     *
+     * <p>If that constructor cannot be invoked (missing or incompatible parameters) this falls back to
+     * {@link Unsafe#allocateInstance(Class)} and copies the arguments into the first matching declared
+     * fields <b>in declaration order</b>. The fallback is a best effort: field initializers and the
+     * constructor body never run, so the returned object may be partially initialized. Prefer a real
+     * constructor whenever one exists.</p>
+     */
     public static Object forceNewInstance(Class<?> clazz, Class<?>[] parameterTypes, Object... args) {
         try {
             MethodType type = MethodType.methodType(void.class, parameterTypes);
@@ -421,7 +430,12 @@ public class UnsafeUtil {
                 }
                 return instance;
             } catch (Exception e) {
-                throw new RuntimeException("Failed to force call constructor for " + clazz.getName(), t);
+                RuntimeException failure = new RuntimeException(
+                        "Failed to create an instance of " + clazz.getName()
+                                + " (the constructor invocation failed with: " + t
+                                + "; the allocateInstance fallback also failed)", e);
+                failure.addSuppressed(t);
+                throw failure;
             }
         }
     }

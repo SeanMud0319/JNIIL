@@ -40,9 +40,7 @@ public class InjectionReverter {
             throw new IllegalArgumentException("InjectionRecord cannot be null");
         }
 
-        if (!JNIIL.isStoreRevertByteCode()) {
-            throw new UnsupportedOperationException("Store Revert not enabled. Use JNIIL.setStoreRevertByteCode(true) to enable.");
-        }
+        AbstractMethodInjector.requireRevertStorage();
 
         Class<?> clazz = record.getType();
         byte[] bytes = record.getBytecode();

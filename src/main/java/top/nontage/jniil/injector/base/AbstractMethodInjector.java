@@ -690,9 +690,19 @@ public abstract class AbstractMethodInjector {
     }
 
     public static Map<Class<?>, List<InjectionRecord>> getInjectionRecords() {
-        if (!JNIIL.isStoreRevertByteCode()) {
-            throw new UnsupportedOperationException("Store Revert not enabled, Use JNIIL.setStoreRevertByteCode(true) to enable.");
-        }
+        requireRevertStorage();
         return Collections.unmodifiableMap(injectionRecords);
+    }
+
+    /**
+     * Ensures bytecode history is being recorded.
+     *
+     * @throws UnsupportedOperationException if {@link JNIIL#setStoreRevertByteCode(boolean)} was not enabled
+     */
+    public static void requireRevertStorage() {
+        if (!JNIIL.isStoreRevertByteCode()) {
+            throw new UnsupportedOperationException(
+                    "Store Revert not enabled. Use JNIIL.setStoreRevertByteCode(true) to enable it.");
+        }
     }
 }

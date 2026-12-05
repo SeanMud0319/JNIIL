@@ -21,10 +21,9 @@ public class LocalVariableValidator {
         List<String> missing = new ArrayList<>();
         List<String> notInScope = new ArrayList<>();
 
+        // shiftAfter only moves the anchor to the next *instruction* of the same line, so the source
+        // line to validate stays the same (it used to be shifted by +1, which checked the wrong scope).
         int effectiveLine = injectionLine;
-        if (shiftAfter && injectionLine >= 0) {
-            effectiveLine = injectionLine + 1;
-        }
 
         for (String localName : localsToCapture) {
             if (!localVarSlots.containsKey(localName)) {

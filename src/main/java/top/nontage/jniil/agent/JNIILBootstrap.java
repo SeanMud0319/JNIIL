@@ -1,8 +1,6 @@
 package top.nontage.jniil.agent;
 
-import sun.misc.Unsafe;
 import top.nontage.jniil.JNIIL;
-import top.nontage.jniil.transformer.UnsafeTransformer;
 import top.nontage.jniil.utils.DebugUtil;
 import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.UnsafeUtil;
@@ -12,7 +10,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.instrument.Instrumentation;
-import java.lang.instrument.UnmodifiableClassException;
 import java.lang.management.ManagementFactory;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -56,10 +53,14 @@ import java.util.zip.ZipOutputStream;
  *    <pre>
  *        -XX:+EnableDynamicAgentLoading
  *        -Djdk.attach.allowAttachSelf=true
- *        --enable-native-access=ALL-UNNAMED
  *        --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
  *        --add-exports java.management/sun.management=ALL-UNNAMED
  *   </pre>
+ *   </li>
+ *   <li><b>Not needed on Java 24+</b>: {@code --enable-native-access} and
+ *       {@code --sun-misc-unsafe-memory-access} have programmatic equivalents that
+ *       {@code install()} applies itself (see {@code JdkAccess}); the only exception is a JVM that
+ *       denies native access for a module JNIIL cannot reach.
  *   </li>
  * </ul>
  *
@@ -75,7 +76,7 @@ import java.util.zip.ZipOutputStream;
  *       <li>{@code -Djdk.attach.allowAttachSelf=true}</li>
  *       <li>{@code --add-opens} or {@code --add-exports} flags</li>
  *       <li>{@code -XX:+EnableDynamicAgentLoading}</li>
- *       <li>{@code --enable-native-access=ALL-UNNAMED}</li>
+ *       <li>{@code --enable-native-access=ALL-UNNAMED} (granted programmatically)</li>
  *       <li>{@code tools.jar} (Java 8)</li>
  *     </ul>
  *   </li>
@@ -133,12 +134,21 @@ public class JNIILBootstrap {
         install(mode, false);
     }
 
-    // Install without unsafe warning (Only for Java23+)
+    // Install without the dynamic-agent warning (Only for Java21+)
     public static void install(MODE mode, boolean hiddenWarning) {
         install(mode, hiddenWarning, false);
     }
 
-    // Install and bypass Unsafe restriction (Only for Java23+)
+    /**
+     * @param forceEnableUnsafe <b>ignored, kept for binary compatibility.</b> JNIIL no longer patches
+     *                          {@code sun.misc.Unsafe}: it uses {@code jdk.internal.misc.Unsafe} on
+     *                          Java 9+ (see {@code JdkAccess}), which the JDK 23+
+     *                          {@code --sun-misc-unsafe-memory-access} restriction does not cover.
+     *                          Prefer {@link #install(MODE, boolean)}.
+     * @deprecated use {@link #install(MODE, boolean)}; this overload stays so existing callers keep
+     * compiling and the ignored argument cannot break them.
+     */
+    @Deprecated
     public static void install(MODE mode, boolean hiddenWarning, boolean forceEnableUnsafe) {
         if (instrumentation != null) return;
 
@@ -160,30 +170,42 @@ public class JNIILBootstrap {
             });
         }
 
-        synchronized (JNIILBootstrap.class) {
-            if (instrumentation != null) return;
-            switch (mode) {
-                case ATTACH_API:
-                    attachSelf();
-                    break;
-                case NATIVE:
-                    instrumentation = getInstrumentationNatively();
-                    break;
-            }
-        }
-
         try {
             /*
-             * Bootstrap-only lookup: succeeds exactly when JNIIL is already defined in the bootstrap
-             * classloader, i.e. install() already ran (possibly from an agent entry point).
+             * Native access (JEP 472) must be granted before any native library is loaded, and both
+             * MODE.NATIVE and the bundled native library load inside the block below. On Java 24+ this
+             * replaces --enable-native-access=ALL-UNNAMED, so no start-up flag is required anymore.
              *
-             * If a JNIIL class had been loaded by a child classloader instead, this lookup throws
-             * ClassNotFoundException and the install path below runs - and JNIILPokaYoke then reports
-             * the "core class in the wrong classloader" problem with full context.
+             * NOTE: this runs before the bootstrap jar is appended, so it is the application-classloader
+             * copy of UnsafeUtil/JdkAccess that does the work. The bridge it defines is a bootstrap
+             * class, so the copy that JNIIL core later loads reuses it instead of defining a second one.
              */
-            Class.forName("top.nontage.jniil.JNIIL", false, null);
-            return;
-        } catch (ClassNotFoundException ignored) {
+            UnsafeUtil.prepareNativeAccess(JNIILBootstrap.class);
+
+            synchronized (JNIILBootstrap.class) {
+                if (instrumentation != null) return;
+                switch (mode) {
+                    case ATTACH_API:
+                        attachSelf();
+                        break;
+                    case NATIVE:
+                        instrumentation = getInstrumentationNatively();
+                        break;
+                }
+            }
+
+            try {
+                /*
+                 * Bootstrap-only lookup: succeeds exactly when JNIIL is already defined in the bootstrap
+                 * classloader, i.e. install() already ran (possibly from an agent entry point).
+                 *
+                 * If a JNIIL class had been loaded by a child classloader instead, this lookup throws
+                 * ClassNotFoundException and the install path below runs - and JNIILPokaYoke then reports
+                 * the "core class in the wrong classloader" problem with full context.
+                 */
+                Class.forName("top.nontage.jniil.JNIIL", false, null);
+                return;
+            } catch (ClassNotFoundException ignored) {
             try {
 
                 /*
@@ -198,30 +220,6 @@ public class JNIILBootstrap {
                 // not finalized (and closed) while classes are still being loaded from it.
                 bootstrapJarFile = new JarFile(filtered);
                 instrumentation.appendToBootstrapClassLoaderSearch(bootstrapJarFile);
-
-                /*
-                 * OpenJDK Unsafe memory-access restrictions (JEP 471 / JEP 498):
-                 * - JDK 23: default ALLOW, no warnings
-                 * - JDK 24-28: default WARN, warns once then allows
-                 * - Future: may become DENY (breaks all Unsafe-dependent tools)
-                 *
-                 * If hiddenWarning is true, patch Unsafe.beforeMemoryAccessSlow() to bypass.
-                 * forceEnableUnsafe controls the patch behavior:
-                 *   true  -> unconditional RETURN (bypass ALL checks)
-                 *   false -> return unless OPTION == DENY (only bypass WARN/DEBUG)
-                 *
-                 * @see <a href="https://openjdk.org/jeps/471">JEP 471</a>
-                 * @see <a href="https://openjdk.org/jeps/498">JEP 498</a>
-                 * 2026/8/18
-                 */
-                if (version >= 23 && (hiddenWarning || forceEnableUnsafe)) {
-                    try {
-                        instrumentation.addTransformer(new UnsafeTransformer(hiddenWarning, forceEnableUnsafe));
-                        instrumentation.retransformClasses(Unsafe.class);
-                    } catch (UnmodifiableClassException e) {
-                        throw new RuntimeException(e);
-                    }
-                }
 
                 byte[] a = InjectionUtil.getClassBytes("top.nontage.jniil.JNIIL");
                 byte[] b = InjectionUtil.getClassBytes("top.nontage.jniil.JNIIL$InjectionOutputConfig");
@@ -239,32 +237,24 @@ public class JNIILBootstrap {
                 // loader before call verify.
                 JNIIL.setInstrumentation(instrumentation);
                 JNIILPokaYoke.verifyAndInitialize(instrumentation);
-
-                // Set back System.err
-                if (origErr != null) {
-                    System.setErr(origErr);
-                }
             } catch (Throwable throwable) {
-                if (origErr != null) {
-                    System.setErr(origErr);
-                }
-
                 // Reset the "already installed" flag: it was set before the bootstrap work ran, so
                 // without this a failed attempt would make every later install() a silent no-op and
                 // leave the JVM without the JNIIL core classes.
                 instrumentation = null;
 
-                // Report what actually failed: this block covers jar lookup, class definition, the
-                // poke-yoke checks and Unsafe patching, so blaming Unsafe unconditionally (as before)
-                // sent users in the wrong direction.
-                StringBuilder message = new StringBuilder("[JNIIL] install() failed: ")
-                        .append(throwable);
-                if (DebugUtil.getJavaVersion() >= 23 && !forceEnableUnsafe) {
-                    message.append("\nIf this is an Unsafe access restriction (JDK 23+ ")
-                            .append("--sun-misc-unsafe-memory-access), retry with: ")
-                            .append("JNIILBootstrap.install(MODE.NATIVE, true, true)");
-                }
-                throw new IllegalStateException(message.toString(), throwable);
+                // Report what actually failed: this block covers jar lookup, class definition and the
+                // poke-yoke checks, so blaming Unsafe unconditionally (as before) sent users in the
+                // wrong direction.
+                String message = "[JNIIL] install() failed: " + throwable;
+                throw new IllegalStateException(message, throwable);
+            }
+            }
+        } finally {
+            // Every exit path restores the real stderr: earlier versions leaked the filtered stream when
+            // install() returned early or threw before reaching the restore.
+            if (origErr != null) {
+                System.setErr(origErr);
             }
         }
     }

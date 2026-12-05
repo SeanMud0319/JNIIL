@@ -9,7 +9,6 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.security.ProtectionDomain;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -90,21 +89,14 @@ public class UnsafeUtil {
             throw new RuntimeException("Unable to access Unsafe", e);
         }
 
-        MethodHandles.Lookup lookup;
-        try {
-            Field field = MethodHandles.Lookup.class.getDeclaredField("IMPL_LOOKUP");
-            try {
-                field.setAccessible(true);
-                lookup = (MethodHandles.Lookup) field.get(null);
-            } catch (Throwable t) {
-                long offset = unsafe.staticFieldOffset(field);
-                Object base = unsafe.staticFieldBase(field);
-                lookup = (MethodHandles.Lookup) unsafe.getObject(base, offset);
-            }
-        } catch (Throwable t) {
-            throw new RuntimeException("Failed to acquire IMPL_LOOKUP in this JVM environment", t);
-        }
+        /*
+         * On Java 9+ the lookup (and the unrestricted Unsafe behind JdkAccess) is obtained through a
+         * small bridge defined in jdk.unsupported, so no command-line flag is needed and the JDK 24+
+         * sun.misc.Unsafe memory-access restrictions never apply. Java 8 keeps the legacy route.
+         */
+        MethodHandles.Lookup lookup = JdkAccess.resolveImplLookup(unsafe);
         IMPL_LOOKUP = lookup;
+        JdkAccess.init(unsafe, lookup);
         Class<?> varHandle = null;
         MethodHandle findVarHandleMH = null;
         MethodHandle findStaticVarHandleMH = null;
@@ -126,27 +118,27 @@ public class UnsafeUtil {
 
     @SuppressWarnings("unchecked")
     private static <T> T getAny(Class<T> type, Object base, long offset) {
-        if (type == boolean.class) return (T) (Boolean) unsafe.getBoolean(base, offset);
-        if (type == byte.class) return (T) (Byte) unsafe.getByte(base, offset);
-        if (type == short.class) return (T) (Short) unsafe.getShort(base, offset);
-        if (type == int.class) return (T) (Integer) unsafe.getInt(base, offset);
-        if (type == long.class) return (T) (Long) unsafe.getLong(base, offset);
-        if (type == float.class) return (T) (Float) unsafe.getFloat(base, offset);
-        if (type == double.class) return (T) (Double) unsafe.getDouble(base, offset);
-        if (type == char.class) return (T) (Character) unsafe.getChar(base, offset);
-        return (T) unsafe.getObject(base, offset);
+        if (type == boolean.class) return (T) (Boolean) JdkAccess.getBoolean(base, offset);
+        if (type == byte.class) return (T) (Byte) JdkAccess.getByte(base, offset);
+        if (type == short.class) return (T) (Short) JdkAccess.getShort(base, offset);
+        if (type == int.class) return (T) (Integer) JdkAccess.getInt(base, offset);
+        if (type == long.class) return (T) (Long) JdkAccess.getLong(base, offset);
+        if (type == float.class) return (T) (Float) JdkAccess.getFloat(base, offset);
+        if (type == double.class) return (T) (Double) JdkAccess.getDouble(base, offset);
+        if (type == char.class) return (T) (Character) JdkAccess.getChar(base, offset);
+        return (T) JdkAccess.getObject(base, offset);
     }
 
     private static void setAny(Class<?> type, Object base, long offset, Object value) {
-        if (type == boolean.class) unsafe.putBoolean(base, offset, (boolean) value);
-        else if (type == byte.class) unsafe.putByte(base, offset, (byte) value);
-        else if (type == short.class) unsafe.putShort(base, offset, (short) value);
-        else if (type == int.class) unsafe.putInt(base, offset, (int) value);
-        else if (type == long.class) unsafe.putLong(base, offset, (long) value);
-        else if (type == float.class) unsafe.putFloat(base, offset, (float) value);
-        else if (type == double.class) unsafe.putDouble(base, offset, (double) value);
-        else if (type == char.class) unsafe.putChar(base, offset, (char) value);
-        else unsafe.putObject(base, offset, value);
+        if (type == boolean.class) JdkAccess.putBoolean(base, offset, (boolean) value);
+        else if (type == byte.class) JdkAccess.putByte(base, offset, (byte) value);
+        else if (type == short.class) JdkAccess.putShort(base, offset, (short) value);
+        else if (type == int.class) JdkAccess.putInt(base, offset, (int) value);
+        else if (type == long.class) JdkAccess.putLong(base, offset, (long) value);
+        else if (type == float.class) JdkAccess.putFloat(base, offset, (float) value);
+        else if (type == double.class) JdkAccess.putDouble(base, offset, (double) value);
+        else if (type == char.class) JdkAccess.putChar(base, offset, (char) value);
+        else JdkAccess.putObject(base, offset, value);
     }
 
     /**
@@ -202,11 +194,11 @@ public class UnsafeUtil {
         try {
             Class<?> type = field.getType();
             if (Modifier.isStatic(field.getModifiers())) {
-                Object base = unsafe.staticFieldBase(field);
-                long offset = unsafe.staticFieldOffset(field);
+                Object base = JdkAccess.staticFieldBase(field);
+                long offset = JdkAccess.staticFieldOffset(field);
                 return (T) getAny(type, base, offset);
             } else {
-                long offset = unsafe.objectFieldOffset(field);
+                long offset = JdkAccess.objectFieldOffset(field);
                 return (T) getAny(type, obj, offset);
             }
         } catch (Exception e) {
@@ -218,11 +210,11 @@ public class UnsafeUtil {
     public static void forceSet(Field field, Object obj, Object value) {
         try {
             if (Modifier.isStatic(field.getModifiers())) {
-                Object base = unsafe.staticFieldBase(field);
-                long offset = unsafe.staticFieldOffset(field);
+                Object base = JdkAccess.staticFieldBase(field);
+                long offset = JdkAccess.staticFieldOffset(field);
                 setAny(field.getType(), base, offset, value);
             } else {
-                long offset = unsafe.objectFieldOffset(field);
+                long offset = JdkAccess.objectFieldOffset(field);
                 setAny(field.getType(), obj, offset, value);
             }
         } catch (Exception e) {
@@ -235,12 +227,12 @@ public class UnsafeUtil {
     public static Object forceGetUnsafe(Field field, Object obj) {
         try {
             if (Modifier.isStatic(field.getModifiers())) {
-                Object base = unsafe.staticFieldBase(field);
-                long offset = unsafe.staticFieldOffset(field);
-                return unsafe.getObject(base, offset);
+                Object base = JdkAccess.staticFieldBase(field);
+                long offset = JdkAccess.staticFieldOffset(field);
+                return JdkAccess.getObject(base, offset);
             } else {
-                long offset = unsafe.objectFieldOffset(field);
-                return unsafe.getObject(obj, offset);
+                long offset = JdkAccess.objectFieldOffset(field);
+                return JdkAccess.getObject(obj, offset);
             }
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -251,12 +243,12 @@ public class UnsafeUtil {
     public static void forceSetUnsafe(Field field, Object obj, Object value) {
         try {
             if (Modifier.isStatic(field.getModifiers())) {
-                Object base = unsafe.staticFieldBase(field);
-                long offset = unsafe.staticFieldOffset(field);
-                unsafe.putObject(base, offset, value);
+                Object base = JdkAccess.staticFieldBase(field);
+                long offset = JdkAccess.staticFieldOffset(field);
+                JdkAccess.putObject(base, offset, value);
             } else {
-                long offset = unsafe.objectFieldOffset(field);
-                unsafe.putObject(obj, offset, value);
+                long offset = JdkAccess.objectFieldOffset(field);
+                JdkAccess.putObject(obj, offset, value);
             }
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -418,7 +410,7 @@ public class UnsafeUtil {
             return IMPL_LOOKUP.findConstructor(clazz, type).invokeWithArguments(args);
         } catch (Throwable t) {
             try {
-                Object instance = unsafe.allocateInstance(clazz);
+                Object instance = JdkAccess.allocateInstance(clazz);
                 if (args != null && args.length > 0) {
                     Field[] fields = clazz.getDeclaredFields();
                     for (int i = 0; i < args.length && i < fields.length; i++) {
@@ -444,25 +436,20 @@ public class UnsafeUtil {
 
     public static Object forceAllocateInstance(Class<?> clazz) {
         try {
-            return unsafe.allocateInstance(clazz);
+            return JdkAccess.allocateInstance(clazz);
         } catch (InstantiationException e) {
             throw new RuntimeException("Failed to allocate instance of " + clazz.getName(), e);
         }
     }
 
+    /**
+     * Defines a class in the given loader (or in the bootstrap loader when {@code loader} is null).
+     *
+     * <p>{@code jdk.internal.misc.Unsafe#defineClass} is preferred on Java 9+ because the sun.misc
+     * variant is part of the set that JDK 23+ deprecates and JDK 24+ can deny.</p>
+     */
     public static Class<?> defineClass(String name, ClassLoader loader, byte[] bytes) {
-        try {
-            Class<?> internalUnsafeClass = Class.forName("jdk.internal.misc.Unsafe");
-            Field theUnsafe = internalUnsafeClass.getDeclaredField("theUnsafe");
-            Object internalUnsafe = forceGet(theUnsafe, null);
-            Method defineClassMethod = internalUnsafeClass.getDeclaredMethod("defineClass", String.class, byte[].class, int.class, int.class, ClassLoader.class, ProtectionDomain.class);
-            return (Class<?>) forceInvoke(defineClassMethod, internalUnsafe, name, bytes, 0, bytes.length, loader, null);
-        } catch (Throwable throwable) {
-            if (throwable.getClass() == ClassNotFoundException.class) {
-                return unsafe.defineClass(name, bytes, 0, bytes.length, loader, null);
-            }
-            throw new RuntimeException(throwable);
-        }
+        return JdkAccess.defineClass(name, bytes, loader);
     }
 
     private static Object[] prepend(Object first, Object[] rest) {
@@ -572,11 +559,113 @@ public class UnsafeUtil {
     private static void clearReflectionData(Class<?> c) {
         try {
             Field rdField = Class.class.getDeclaredField("reflectionData");
-            long offset = unsafe.objectFieldOffset(rdField);
-            unsafe.putObject(c, offset, null);
+            long offset = JdkAccess.objectFieldOffset(rdField);
+            JdkAccess.putObject(c, offset, null);
         } catch (NoSuchFieldException ignored) {
 
         }
+    }
+
+    // ---------------------------------------------------------------- version-adaptive Unsafe helpers
+
+    /**
+     * @return the field offset, read through {@code jdk.internal.misc.Unsafe} on Java 9+ so that the
+     * JDK 24+ {@code --sun-misc-unsafe-memory-access} restriction does not apply
+     */
+    public static long objectFieldOffset(Field field) {
+        return JdkAccess.objectFieldOffset(field);
+    }
+
+    /**
+     * @return the static field offset, read through {@code jdk.internal.misc.Unsafe} on Java 9+
+     */
+    public static long staticFieldOffset(Field field) {
+        return JdkAccess.staticFieldOffset(field);
+    }
+
+    /**
+     * @return the static field base, read through {@code jdk.internal.misc.Unsafe} on Java 9+
+     */
+    public static Object staticFieldBase(Field field) {
+        return JdkAccess.staticFieldBase(field);
+    }
+
+    /**
+     * Returns a {@code void (Object base, long offset, value)} writer for the given field type.
+     *
+     * <p>Used by the shadow subsystem, which has to write {@code @Mutable} fields without going
+     * through a {@code VarHandle}. The handle writes with the deepest available Unsafe, so it keeps
+     * working on JVMs that deny {@code sun.misc.Unsafe} memory access.</p>
+     */
+    public static MethodHandle unsafeSetter(Class<?> valueType) throws NoSuchMethodException, IllegalAccessException {
+        String name = valueType.isPrimitive() ? "put" + capitalize(valueType.getName()) : "putObject";
+        Class<?> parameterType = valueType.isPrimitive() ? valueType : Object.class;
+        return IMPL_LOOKUP.findStatic(UnsafeUtil.class, name,
+                MethodType.methodType(void.class, Object.class, long.class, parameterType));
+    }
+
+    private static String capitalize(String name) {
+        return Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+
+    // Writer overloads used by unsafeSetter(); they are looked up by name, so the primitive parameter
+    // type has to stay identical to the field type.
+
+    public static void putBoolean(Object base, long offset, boolean value) {
+        JdkAccess.putBoolean(base, offset, value);
+    }
+
+    public static void putByte(Object base, long offset, byte value) {
+        JdkAccess.putByte(base, offset, value);
+    }
+
+    public static void putChar(Object base, long offset, char value) {
+        JdkAccess.putChar(base, offset, value);
+    }
+
+    public static void putShort(Object base, long offset, short value) {
+        JdkAccess.putShort(base, offset, value);
+    }
+
+    public static void putInt(Object base, long offset, int value) {
+        JdkAccess.putInt(base, offset, value);
+    }
+
+    public static void putLong(Object base, long offset, long value) {
+        JdkAccess.putLong(base, offset, value);
+    }
+
+    public static void putFloat(Object base, long offset, float value) {
+        JdkAccess.putFloat(base, offset, value);
+    }
+
+    public static void putDouble(Object base, long offset, double value) {
+        JdkAccess.putDouble(base, offset, value);
+    }
+
+    public static void putObject(Object base, long offset, Object value) {
+        JdkAccess.putObject(base, offset, value);
+    }
+
+    /**
+     * @return a one-line description of the Unsafe access route in use (diagnostics only)
+     */
+    public static String unsafeAccessMode() {
+        return JdkAccess.mode();
+    }
+
+    /**
+     * Grants native access (JEP 472) to this JVM's unnamed modules.
+     *
+     * <p>From JDK 24 onwards {@code System.load}/{@code loadLibrary} from an unnamed module warns, and
+     * later releases deny it, unless {@code --enable-native-access} was passed. This is the
+     * programmatic equivalent, so JNIIL can load its native instrumentation bridge without any
+     * command-line flag.</p>
+     *
+     * @param caller class whose module is enabled when the newer "all unnamed" helper is unavailable
+     */
+    public static void prepareNativeAccess(Class<?> caller) {
+        JdkAccess.prepareNativeAccess(caller);
     }
 
     private static boolean arrayContains(String[] array, String target) {

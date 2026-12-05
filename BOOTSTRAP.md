@@ -22,7 +22,8 @@ In modular architectures (OSGi, JPMS, custom classloader isolation), each module
 flowchart TD
     Start(["Start: Call JNIILBootstrap.install()"]) --> CheckInst{Instrumentation<br/>already set?}
     CheckInst -->|Yes| Done([Complete])
-    CheckInst -->|No| Mode{Select Mode}
+    CheckInst -->|No| NativeAccess["JdkAccess.prepareNativeAccess()<br/>Module.*EnableNativeAccess (JDK24+)<br/>= --enable-native-access"]
+    NativeAccess --> Mode{Select Mode}
     
     Mode -->|ATTACH_API| AttachSelf[Dynamic Self-Attach<br/>VirtualMachine.attach]
     Mode -->|NATIVE| NativeGet[Get Instrumentation<br/>via JvmContext]
@@ -36,28 +37,24 @@ flowchart TD
     LocateJar --> LocateDetail["Search Order:<br/>1. CodeSource of JNIILBootstrap.class<br/>2. .m2/repository<br/>3. Gradle cache"]
     
     LocateDetail --> FilterJar[Filter JAR Contents]
-    FilterJar --> FilterDetail["Keep:<br/>• JNIIL, JNIIL$InjectionOutputConfig<br/>• functional.MethodInfo, functional.InvokeRedirectInfo<br/>• insn.InsnContext<br/>• functional.internal.*<br/>• annotations.*<br/>• interfaces.*<br/>• monitor.*<br/>• injector.cache.*<br/>• exception.*<br/>• utils.UnsafeUtil / InjectionUtil / AccessorUtil / DebugUtil<br/>• verify.BytecodeVerifier<br/>• top.nontage.relocated.*<br/><br/>Remove:<br/>• accessor.*<br/>• injector.* (everything else)<br/>• agent.*"]
+    FilterJar --> FilterDetail["Keep:<br/>• JNIIL, JNIIL$InjectionOutputConfig<br/>• functional.MethodInfo, functional.InvokeRedirectInfo<br/>• insn.InsnContext<br/>• functional.internal.*<br/>• annotations.*<br/>• interfaces.*<br/>• monitor.*<br/>• injector.cache.*<br/>• exception.*<br/>• utils.UnsafeUtil / JdkAccess / InjectionUtil / AccessorUtil / DebugUtil<br/>• verify.BytecodeVerifier<br/>• top.nontage.relocated.*<br/><br/>Remove:<br/>• accessor.*<br/>• injector.* (everything else)<br/>• agent.*"]
     
     FilterDetail --> AppendBootstrap[instrumentation.appendToBootstrapClassLoaderSearch<br/>Append Filtered JAR]
     
-    AppendBootstrap --> HandleUnsafe{JDK23+<br/>&& (hiddenWarning || forceEnableUnsafe)?}
-    HandleUnsafe -->|Yes| PatchUnsafe[UnsafeTransformer<br/>Modify Unsafe class<br/>Bypass memory access restrictions]
-    HandleUnsafe -->|No| DefineCore
-    
-    PatchUnsafe --> DefineCore[Unsafe.defineClass<br/>Define Core Classes to Bootstrap]
+    AppendBootstrap --> DefineCore[Unsafe.defineClass<br/>Define Core Classes to Bootstrap]
     DefineCore --> DefineDetail["Define Classes:<br/>• JNIIL<br/>• JNIIL$InjectionOutputConfig<br/>• MethodInfo<br/>• InsnContext<br/>• InvokeRedirectInfo"]
     
     DefineDetail --> SetInst["Set Instrumentation<br/>JNIIL.setInstrumentation()"]
     
     SetInst --> Verify["Verify & Initialize<br/>JNIILPokaYoke.verifyAndInitialize()"]
-    Verify --> CheckUnsafe{Failed &&<br/>JDK23+?}
-    CheckUnsafe -->|Yes| ThrowDeny[Throw Unsafe Restricted Exception<br/>Suggest forceEnableUnsafe]
-    CheckUnsafe -->|No| Done
-    
-    ThrowDeny --> Done
+    Verify --> Done
     
     Done --> End([End])
 ```
+
+> `sun.misc.Unsafe` is **no longer patched**: the field/memory access used by JNIIL goes through
+> `jdk.internal.misc.Unsafe`, which is reached with a small bridge class that is defined into module
+> `jdk.unsupported` at first use (see "Unsafe & Native Access" below).
 
 ---
 
@@ -190,12 +187,44 @@ filtered bootstrap jar) plus the explicit `Unsafe.defineClass(...)` list in `JNI
   - `top.nontage.jniil.monitor.*` (monitor has to reach bootstrap-loaded classes)
   - `top.nontage.jniil.injector.cache.*` (shared bytecode cache used by monitor)
   - `top.nontage.jniil.exception.*`
-  - `top.nontage.jniil.utils.UnsafeUtil`, `InjectionUtil`, `AccessorUtil`, `DebugUtil`
+  - `top.nontage.jniil.utils.UnsafeUtil`, `JdkAccess`, `InjectionUtil`, `AccessorUtil`, `DebugUtil`
   - `top.nontage.jniil.verify.BytecodeVerifier`
   - `top.nontage.relocated.*` (relocated ASM/Javassist in the published jar)
 
 > Note: the `utils`/`verify`/`exception`/`injector.cache` entries are transitive dependencies of
 > `monitor` and of the injected `ClassLoader` hook, so they must live in bootstrap as well.
+
+### Unsafe & Native Access (Java 9+, JDK 24+)
+
+JDK 23 deprecated the memory-access methods of `sun.misc.Unsafe` and JDK 24 can deny them outright
+(`--sun-misc-unsafe-memory-access=deny`); JDK 24 also restricts native library loading
+(`--enable-native-access`, JEP 472). JNIIL therefore never patches `sun.misc.Unsafe` (the old
+`UnsafeTransformer` is gone) and needs no start-up flag:
+
+1. `JdkAccess` calls `MethodHandles.privateLookupIn(sun.misc.Unsafe.class, lookup())`. That works
+   without any flag because `jdk.unsupported` opens `sun.misc` unconditionally.
+2. Through that lookup it defines `sun.misc.JNIILAccess` — a two-method bridge — into module
+   `jdk.unsupported`. The bridge is the only code allowed to call
+   `jdk.internal.misc.Unsafe.getUnsafe()` (a qualified export from `java.base`), and it reads
+   `MethodHandles.Lookup.IMPL_LOOKUP` with the internal Unsafe, so the reflective field filter is
+   never touched.
+3. Every offset/read/write JNIIL performs (`objectFieldOffset`, `staticFieldBase/Offset`,
+   `allocateInstance`, `getX`/`putX`, `defineClass`) is dispatched to the internal Unsafe through
+   cached `MethodHandle`s built from `IMPL_LOOKUP`, which skips the module access checks.
+4. `install()` grants native access before anything loads `JvmContext`'s native library, using
+   `Module.*EnableNativeAccessToAllUnnamed()` (JDK 24+), the programmatic equivalent of
+   `--enable-native-access=ALL-UNNAMED`.
+
+Java 8 has no internal Unsafe and no such restrictions, so `UnsafeUtil.unsafe` keeps exposing
+`sun.misc.Unsafe` there (and on 9+ as well, for API compatibility) — only JNIIL's own field access is
+routed through the internal implementation. `UnsafeUtil.unsafeAccessMode()` reports which route is
+active.
+
+Verified on JDK 26 with `--sun-misc-unsafe-memory-access=deny --illegal-native-access=deny`:
+`install()` succeeds, field access works, and neither the JEP 471 nor the JEP 472 warning is printed.
+Before the rewrite, `--sun-misc-unsafe-memory-access=deny` failed while acquiring `IMPL_LOOKUP`
+(`UnsupportedOperationException: staticFieldOffset`) and `--illegal-native-access=deny` made
+`MODE.NATIVE` unusable.
 
 ### Default / App ClassLoader
 

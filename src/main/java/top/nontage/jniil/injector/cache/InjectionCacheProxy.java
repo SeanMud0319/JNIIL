@@ -101,18 +101,30 @@ public class InjectionCacheProxy implements Opcodes {
         }
     }
 
+    /**
+     * Normalizes a class name to the dotted form.
+     *
+     * <p>Callers hand in either the binary name ({@code a.b.C}) or the internal name ({@code a/b/C});
+     * the latter shows up naturally inside {@link java.lang.instrument.ClassFileTransformer} which
+     * receives internal names. Before this normalization, lookups using internal names silently
+     * missed the cache.</p>
+     */
+    private static String key(String className) {
+        return className == null ? null : className.replace('/', '.');
+    }
+
     public static void put(Class<?> clazz, byte[] bytecode) { CACHE.put(clazz.getName(), bytecode); }
-    public static void put(String className, byte[] bytecode) { CACHE.put(className, bytecode); }
-    public static void put(String className, ClassNode node) { NODE_CACHE.put(className, node); }
+    public static void put(String className, byte[] bytecode) { CACHE.put(key(className), bytecode); }
+    public static void put(String className, ClassNode node) { NODE_CACHE.put(key(className), node); }
 
     public static byte[] get(Class<?> clazz) { return CACHE.get(clazz.getName()); }
-    public static byte[] get(String className) { return CACHE.get(className); }
-    public static ClassNode getNode(String className) { return NODE_CACHE.get(className); }
-    public static ClassNode removeNode(String className) { return NODE_CACHE.remove(className); }
+    public static byte[] get(String className) { return CACHE.get(key(className)); }
+    public static ClassNode getNode(String className) { return NODE_CACHE.get(key(className)); }
+    public static ClassNode removeNode(String className) { return NODE_CACHE.remove(key(className)); }
 
     public static boolean contains(Class<?> clazz) { return CACHE.containsKey(clazz.getName()); }
-    public static boolean contains(String className) { return CACHE.containsKey(className); }
-    public static boolean containsNode(String className) { return NODE_CACHE.containsKey(className); }
+    public static boolean contains(String className) { return CACHE.containsKey(key(className)); }
+    public static boolean containsNode(String className) { return NODE_CACHE.containsKey(key(className)); }
 
     public static void clear() {
         CACHE.clear();

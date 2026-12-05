@@ -1,28 +1,23 @@
 package top.nontage.jniil.test;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import top.nontage.jvmcontext.JvmContext;
+
 import java.lang.instrument.Instrumentation;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@Timeout(120)
 public class JvmContextDiagnosticTest {
 
     @Test
     public void testJvmContextDirectly() {
-        System.out.println("=== Testing JvmContext directly ===");
-        System.out.println("ClassLoader: " + JvmContext.class.getClassLoader());
-        System.out.println("JvmContext class: " + JvmContext.class.getProtectionDomain().getCodeSource().getLocation());
+        Instrumentation inst = JvmContext.getInstrumentation();
 
-        try {
-            Instrumentation inst = JvmContext.getInstrumentation();
-            assertNotNull(inst);
-            System.out.println("JvmContext.getInstrumentation() succeeded!");
-            System.out.println("Loaded classes: " + inst.getAllLoadedClasses().length);
-        } catch (Exception e) {
-            System.err.println("JvmContext.getInstrumentation() failed: " + e.getMessage());
-            e.printStackTrace();
-            throw e;
-        }
+        assertNotNull(inst, "JvmContext must return an Instrumentation instance");
+        assertTrue(inst.getAllLoadedClasses().length > 0, "the JVM must report loaded classes");
+        assertTrue(inst.isRetransformClassesSupported(), "retransformation must be supported");
     }
 }

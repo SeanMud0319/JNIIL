@@ -130,7 +130,7 @@ public class FunctionalExample {
              * [Target] Transaction completed successfully for amount: $500
              *
              * [JNIIL-Hook] getLoginAttempts intercepted. Forcing cancellation flag.
-             * [Example] Method getLoginAttempts returned value: 0
+             * [Example] Method getLoginAttempts returned value: 1
              * ------------------------------------------------------------------------
              */
         } catch (Exception e) {

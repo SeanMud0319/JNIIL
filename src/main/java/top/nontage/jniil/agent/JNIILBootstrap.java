@@ -173,19 +173,15 @@ public class JNIILBootstrap {
         }
 
         try {
-            Class<?> clazz = Class.forName("top.nontage.jniil.JNIIL", false, null);
-            if (clazz.getClassLoader() != null) {
-                throw new IllegalStateException(
-                        "\n[JNIIL] FATAL: JNIIL class was loaded by AppClassLoader, but it must be in Bootstrap ClassLoader.\n" +
-                                "Cause: A JNIIL class was referenced before JNIILBootstrap.install() was called.\n" +
-                                "Solution: Move JNIILBootstrap.install() to the very first line of your main() method.\n" +
-                                "Example:\n" +
-                                "  public static void main(String[] args) throws Exception {\n" +
-                                "      JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);  // ??FIRST!\n" +
-                                "      // ... your code ...\n" +
-                                "  }\n"
-                );
-            }
+            /*
+             * Bootstrap-only lookup: succeeds exactly when JNIIL is already defined in the bootstrap
+             * classloader, i.e. install() already ran (possibly from an agent entry point).
+             *
+             * If a JNIIL class had been loaded by a child classloader instead, this lookup throws
+             * ClassNotFoundException and the install path below runs - and JNIILPokaYoke then reports
+             * the "core class in the wrong classloader" problem with full context.
+             */
+            Class.forName("top.nontage.jniil.JNIIL", false, null);
             return;
         } catch (ClassNotFoundException ignored) {
             try {

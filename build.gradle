@@ -109,7 +109,31 @@ tasks.withType(JavaExec).configureEach {
 
 test {
     include '**/*Test.class'
+    // Both suites install JNIIL into the running JVM or exercise the installed framework, so they need
+    // a JVM of their own: leaving them in `test` made the result depend on class execution order (a
+    // bootstrap-installed JVM then serves the remaining tests two copies of the keep-listed classes).
     exclude '**/MonitorTest.class'
+    exclude '**/BootstrapTest.class'
+}
+
+// Optional: run the test JVMs on another toolchain, e.g. `./gradlew test -PtestJvm=21`.
+// The default stays Java 8 (which is what CI uses), so nothing changes unless the property is given.
+// It exists because JdkAccess has two code paths (sun.misc.Unsafe on 8, jdk.internal.misc.Unsafe on
+// 9+ and up) and the newer one can only be exercised by a newer JVM.
+if (project.hasProperty('testJvm')) {
+    def launcherService = project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService)
+    def requestedVersion = JavaLanguageVersion.of(project.property('testJvm').toString())
+    tasks.withType(Test).configureEach {
+        javaLauncher = launcherService.launcherFor {
+            languageVersion = requestedVersion
+        }
+    }
+}
+
+tasks.register('testUnsafeBridge', Test) {
+    include '**/UnsafeBridgeTest.class'
+    include '**/BootstrapJarFilterTest.class'
+    group = 'verification'
 }
 
 tasks.register('testStandard', Test) {

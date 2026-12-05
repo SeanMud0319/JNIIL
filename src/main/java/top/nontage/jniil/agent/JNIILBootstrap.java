@@ -253,14 +253,18 @@ public class JNIILBootstrap {
                     System.setErr(origErr);
                 }
 
+                // Report what actually failed: this block covers jar lookup, class definition, the
+                // poke-yoke checks and Unsafe patching, so blaming Unsafe unconditionally (as before)
+                // sent users in the wrong direction.
+                StringBuilder message = new StringBuilder("[JNIIL] install() failed: ")
+                        .append(throwable);
                 if (DebugUtil.getJavaVersion() >= 23 && !forceEnableUnsafe) {
-                    throw new IllegalStateException(
-                            "Unsafe may be disabled by JVM flag --sun-misc-unsafe-memory-access=deny " +
-                                    "or JDK default restrictions. Try: JNIILBootstrap.install(MODE.NATIVE, true, true)",
-                            throwable
-                    );
+                    message.append("\nIf this is an Unsafe access restriction (JDK 23+ ")
+                            .append("--sun-misc-unsafe-memory-access), retry with: ")
+                            .append("JNIILBootstrap.install(MODE.NATIVE, true, true)");
                 }
-                throw new IllegalStateException("Unexpected error during Unsafe initialization", throwable);
+                IllegalStateException failure = new IllegalStateException(message.toString(), throwable);
+                throw failure;
             }
         }
     }

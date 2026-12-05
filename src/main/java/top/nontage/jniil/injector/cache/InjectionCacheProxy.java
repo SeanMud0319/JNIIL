@@ -148,18 +148,39 @@ public class InjectionCacheProxy implements Opcodes {
         return className == null ? null : className.replace('/', '.');
     }
 
-    public static void put(Class<?> clazz, byte[] bytecode) { CACHE.put(clazz.getName(), bytecode); }
+    /**
+     * Cache key for a loaded class: identity of its classloader plus the binary name.
+     *
+     * <p>Two classloaders may define classes with the same binary name (plugins, OSGi, JPMS layers).
+     * Without the loader part, bytecode injected into one copy would be reused as the base for the
+     * other copy, silently mixing classes from unrelated loaders.</p>
+     */
+    private static String key(Class<?> clazz) {
+        ClassLoader loader = clazz.getClassLoader();
+        return (loader == null ? "boot" : "loader@" + System.identityHashCode(loader))
+                + "|" + clazz.getName();
+    }
+
+    public static void put(Class<?> clazz, byte[] bytecode) { CACHE.put(key(clazz), bytecode); }
+
+    /**
+     * Loader-agnostic variant. Prefer {@link #put(Class, byte[])} whenever a {@code Class} is at hand.
+     */
     public static void put(String className, byte[] bytecode) { CACHE.put(key(className), bytecode); }
     public static void put(String className, ClassNode node) { NODE_CACHE.put(key(className), node); }
+    public static void put(Class<?> clazz, ClassNode node) { NODE_CACHE.put(key(clazz), node); }
 
-    public static byte[] get(Class<?> clazz) { return CACHE.get(clazz.getName()); }
+    public static byte[] get(Class<?> clazz) { return CACHE.get(key(clazz)); }
     public static byte[] get(String className) { return CACHE.get(key(className)); }
     public static ClassNode getNode(String className) { return NODE_CACHE.get(key(className)); }
+    public static ClassNode getNode(Class<?> clazz) { return NODE_CACHE.get(key(clazz)); }
     public static ClassNode removeNode(String className) { return NODE_CACHE.remove(key(className)); }
+    public static ClassNode removeNode(Class<?> clazz) { return NODE_CACHE.remove(key(clazz)); }
 
-    public static boolean contains(Class<?> clazz) { return CACHE.containsKey(clazz.getName()); }
+    public static boolean contains(Class<?> clazz) { return CACHE.containsKey(key(clazz)); }
     public static boolean contains(String className) { return CACHE.containsKey(key(className)); }
     public static boolean containsNode(String className) { return NODE_CACHE.containsKey(key(className)); }
+    public static boolean containsNode(Class<?> clazz) { return NODE_CACHE.containsKey(key(clazz)); }
 
     /**
      * Forgets every cached bytecode.

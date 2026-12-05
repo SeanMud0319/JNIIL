@@ -70,7 +70,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
             if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
                 byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
                 if (modified != null && modified.length > 0) {
-                    InjectionCacheProxy.put(targetClass.getName(), modified);
+                    InjectionCacheProxy.put(targetClass, modified);
                 }
             }
 
@@ -142,21 +142,21 @@ public class FunctionalInjector extends AbstractMethodInjector {
 
             apply(targetClass, finalBytecode, baseBytecode);
             injectedClasses.add(info.typeName);
-            InjectionCacheProxy.put(info.typeName, finalBytecode);
-            InjectionCacheProxy.put(info.typeName, cn);
+            InjectionCacheProxy.put(targetClass, finalBytecode);
+            InjectionCacheProxy.put(targetClass, cn);
 
         }
     }
 
     private CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
-        ClassNode cachedNode = InjectionCacheProxy.getNode(typeName);
-        byte[] cachedBytecode = InjectionCacheProxy.contains(typeName) ? InjectionCacheProxy.get(targetClass) : null;
+        ClassNode cachedNode = InjectionCacheProxy.getNode(targetClass);
+        byte[] cachedBytecode = InjectionCacheProxy.contains(targetClass) ? InjectionCacheProxy.get(targetClass) : null;
 
         if (cachedNode == null && cachedBytecode != null) {
             ClassReader cr = new ClassReader(cachedBytecode);
             ClassNode cn = new ClassNode();
             cr.accept(cn, ClassReader.EXPAND_FRAMES);
-            InjectionCacheProxy.put(typeName, cn);
+            InjectionCacheProxy.put(targetClass, cn);
             return new CachedClass(cn, cachedBytecode, cr);
         }
 

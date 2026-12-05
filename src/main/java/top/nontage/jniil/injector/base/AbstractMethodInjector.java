@@ -175,7 +175,7 @@ public abstract class AbstractMethodInjector {
         CtClass ctClass;
         byte[] lastBytecode;
         try {
-            if (InjectionCacheProxy.contains(info.typeName)) {
+            if (InjectionCacheProxy.contains(targetClass)) {
                 ctClass = pool.makeClass(new ByteArrayInputStream(InjectionCacheProxy.get(targetClass)));
                 lastBytecode = InjectionCacheProxy.get(targetClass);
             } else {

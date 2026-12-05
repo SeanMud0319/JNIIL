@@ -29,8 +29,8 @@ public class LocalVariableTableFiller {
             if (targetClass != classBeingRedefined) return null;
 
             try {
-                byte[] bytes = InjectionCacheProxy.contains(className) ?
-                        InjectionCacheProxy.get(className) :
+                byte[] bytes = InjectionCacheProxy.contains(targetClass) ?
+                        InjectionCacheProxy.get(targetClass) :
                         InjectionUtil.getOriginalClassBytes(className);
                 ClassReader cr = new ClassReader(bytes);
                 ClassNode classNode = new ClassNode();

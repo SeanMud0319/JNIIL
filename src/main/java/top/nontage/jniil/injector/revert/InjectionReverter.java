@@ -53,7 +53,7 @@ public class InjectionReverter {
             if (classBeingRedefined == clazz) {
                 // Restore cache to the reverted state
                 InjectionCacheProxy.put(clazz, bytes);
-                InjectionCacheProxy.removeNode(className == null ? clazz.getName() : className.replace('/', '.'));
+                InjectionCacheProxy.removeNode(clazz);
                 return bytes;
             }
             return null;

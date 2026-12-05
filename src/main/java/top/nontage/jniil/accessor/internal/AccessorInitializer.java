@@ -14,6 +14,8 @@ import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.UnsafeUtil;
 
 import java.security.ProtectionDomain;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.objectweb.asm.Opcodes.*;
 
@@ -204,8 +206,13 @@ public class AccessorInitializer {
         @Override
         public InsnList apply(InsnContext ctx, InsnList insns) {
             InsnList inst = new InsnList();
+            LabelNode tryStart = new LabelNode();
+            LabelNode tryEnd = new LabelNode();
+            LabelNode onError = new LabelNode();
             LabelNode notBootAccessor = new LabelNode();
+            LabelNode continueLabel = new LabelNode();
 
+            inst.add(tryStart);
             inst.add(new VarInsnNode(ALOAD, 1));
             inst.add(new InsnNode(DUP));
             inst.add(new JumpInsnNode(IFNULL, notBootAccessor));
@@ -254,9 +261,31 @@ public class AccessorInitializer {
                     false));
 
             inst.add(new InsnNode(ARETURN));
+            inst.add(tryEnd);
+
+            // Any failure here (ASM error, Unsafe blocked, UnsafeUtil missing from the bootstrap
+            // loader, ...) must never escape ClassLoader.defineClass: it would break class loading for
+            // the whole JVM. Report it once and fall through to the original implementation.
+            inst.add(onError);
+            inst.add(new InsnNode(DUP));
+            inst.add(new MethodInsnNode(INVOKESTATIC,
+                    "top/nontage/jniil/utils/AccessorUtil",
+                    "reportHookFailure",
+                    "(Ljava/lang/Throwable;)V", false));
+            inst.add(new InsnNode(POP));
+            inst.add(new JumpInsnNode(GOTO, continueLabel));
 
             inst.add(notBootAccessor);
             inst.add(new InsnNode(POP));
+
+            inst.add(continueLabel);
+
+            List<TryCatchBlockNode> handlers = ctx.method().tryCatchBlocks;
+            if (handlers == null) {
+                handlers = new ArrayList<>();
+                ctx.method().tryCatchBlocks = handlers;
+            }
+            handlers.add(new TryCatchBlockNode(tryStart, tryEnd, onError, null));
 
             return inst;
         }

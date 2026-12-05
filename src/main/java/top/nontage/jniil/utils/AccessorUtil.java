@@ -26,6 +26,23 @@ public class AccessorUtil {
             "com.oracle.", "org.w3c.", "org.xml.", "org.ietf.", "org.omg."
     ));
 
+    private static volatile boolean hookFailureReported = false;
+
+    /**
+     * Called from the injected {@code ClassLoader.defineClass} hook when its own logic failed.
+     *
+     * <p>The hook must never break class loading for the whole JVM, so the injected bytecode falls
+     * back to the original implementation. This only reports the first failure to keep the log
+     * readable.</p>
+     */
+    public static void reportHookFailure(Throwable throwable) {
+        if (hookFailureReported) return;
+        hookFailureReported = true;
+        System.err.println("[JNIIL] The Accessor defineClass hook failed and was bypassed; "
+                + "class loading continues normally but boot-level Accessors may not work.");
+        throwable.printStackTrace(System.err);
+    }
+
     public static boolean hasInterfaceAndAnnotation(byte[] classBytes) {
         try {
             ClassReader cr = new ClassReader(classBytes);

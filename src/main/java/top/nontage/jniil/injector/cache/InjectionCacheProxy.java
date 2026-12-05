@@ -161,6 +161,13 @@ public class InjectionCacheProxy implements Opcodes {
     public static boolean contains(String className) { return CACHE.containsKey(key(className)); }
     public static boolean containsNode(String className) { return NODE_CACHE.containsKey(key(className)); }
 
+    /**
+     * Forgets every cached bytecode.
+     *
+     * <p><b>Warning:</b> already injected classes keep their instrumented bytecode, but later
+     * injections start from the <b>original</b> class bytes again and therefore overwrite the existing
+     * instrumentation instead of building on it. Only use it between independent test runs.</p>
+     */
     public static void clear() {
         CACHE.clear();
         NODE_CACHE.clear();

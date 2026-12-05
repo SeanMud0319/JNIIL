@@ -210,7 +210,8 @@ public class UnsafeUtil {
                 return (T) getAny(type, obj, offset);
             }
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("Failed to read field " + field.getName() + " of "
+                    + field.getDeclaringClass().getName(), e);
         }
     }
 
@@ -225,7 +226,8 @@ public class UnsafeUtil {
                 setAny(field.getType(), obj, offset, value);
             }
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("Failed to write field " + field.getName() + " of "
+                    + field.getDeclaringClass().getName(), e);
         }
     }
 

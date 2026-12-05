@@ -123,7 +123,8 @@ public class InjectionUtil {
         try {
             return Class.forName(className, false, loader);
         } catch (ClassNotFoundException e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("Class not found: " + className + " (classloader: "
+                    + (loader == null ? "bootstrap" : loader) + ")", e);
         }
     }
 

@@ -249,6 +249,11 @@ public class JNIILBootstrap {
                     System.setErr(origErr);
                 }
 
+                // Reset the "already installed" flag: it was set before the bootstrap work ran, so
+                // without this a failed attempt would make every later install() a silent no-op and
+                // leave the JVM without the JNIIL core classes.
+                instrumentation = null;
+
                 // Report what actually failed: this block covers jar lookup, class definition, the
                 // poke-yoke checks and Unsafe patching, so blaming Unsafe unconditionally (as before)
                 // sent users in the wrong direction.
@@ -259,8 +264,7 @@ public class JNIILBootstrap {
                             .append("--sun-misc-unsafe-memory-access), retry with: ")
                             .append("JNIILBootstrap.install(MODE.NATIVE, true, true)");
                 }
-                IllegalStateException failure = new IllegalStateException(message.toString(), throwable);
-                throw failure;
+                throw new IllegalStateException(message.toString(), throwable);
             }
         }
     }

@@ -167,7 +167,7 @@ public class JNIILBootstrap {
                     attachSelf();
                     break;
                 case NATIVE:
-                    instrumentation = JvmContext.getInstrumentation();
+                    instrumentation = getInstrumentationNatively();
                     break;
             }
         }
@@ -270,6 +270,32 @@ public class JNIILBootstrap {
         JNIILBootstrap.instrumentation = instrumentation;
     }
 
+    /**
+     * Obtains {@link Instrumentation} through the bundled JvmContext native library.
+     *
+     * <p>The published JvmContext build currently ships native libraries for Windows x86-64 and
+     * Linux x86-64 only; on any other platform (macOS, ARM, Alpine, ...) this reports a clear message
+     * instead of an opaque {@code UnsatisfiedLinkError}. Use {@link MODE#ATTACH_API} there, or build
+     * jvm-context with a native library for that platform.</p>
+     */
+    private static Instrumentation getInstrumentationNatively() {
+        final Instrumentation obtained;
+        try {
+            obtained = JvmContext.getInstrumentation();
+        } catch (Throwable t) {
+            throw new IllegalStateException("MODE.NATIVE is not available on this platform ("
+                    + System.getProperty("os.name") + " / " + System.getProperty("os.arch") + "). "
+                    + "The bundled JvmContext natives cover Windows x86-64 and Linux x86-64 only. "
+                    + "Use MODE.ATTACH_API, or build jvm-context with a native library for this platform.", t);
+        }
+        if (obtained == null) {
+            throw new IllegalStateException("JvmContext returned no Instrumentation for this JVM ("
+                    + System.getProperty("os.name") + " / " + System.getProperty("os.arch") + "). "
+                    + "Use MODE.ATTACH_API instead.");
+        }
+        return obtained;
+    }
+
     // Resolves the Attach API class across the supported Java versions (8 through 26).
     private static Class<?> getVirtualMachineClass() {
 
@@ -349,10 +375,12 @@ public class JNIILBootstrap {
                 }
             }
             if (jarPath != null) {
-                try {
-                    Files.deleteIfExists(jarPath);
-                } catch (IOException e) {
-                    System.err.println("[JNIIL] Could not delete the temporary agent jar " + jarPath + ": " + e);
+                File agentJar = jarPath.toFile();
+                agentJar.deleteOnExit();
+                // The JVM may still hold the jar open (especially on Windows), so a failure here is
+                // expected and harmless; deleteOnExit() takes care of it at shutdown.
+                if (!agentJar.delete()) {
+                    agentJar.deleteOnExit();
                 }
             }
         }

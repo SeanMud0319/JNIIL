@@ -91,9 +91,24 @@ public class InjectionUtil {
         }
     }
 
+    /**
+     * Writes class bytes to {@code path} (mostly a debugging aid).
+     *
+     * <p>Missing parent directories are created. The path is used verbatim, so callers are responsible
+     * for passing a sane location.</p>
+     *
+     * @throws IllegalArgumentException if the bytes or the path are missing
+     * @throws RuntimeException         if the file cannot be written
+     */
     public static void dumpClass(byte[] bytes, String path) {
+        if (bytes == null || bytes.length == 0) {
+            throw new IllegalArgumentException("Cannot dump class: no bytecode was provided");
+        }
+        if (path == null || path.trim().isEmpty()) {
+            throw new IllegalArgumentException("Cannot dump class: the target path is empty");
+        }
         try {
-            Path out = Paths.get(path);
+            Path out = Paths.get(path).toAbsolutePath();
             Path parent = out.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);

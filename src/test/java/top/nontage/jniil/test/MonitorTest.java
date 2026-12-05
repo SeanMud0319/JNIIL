@@ -1,9 +1,16 @@
 package top.nontage.jniil.test;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.nontage.jniil.monitor.*;
+import org.junit.jupiter.api.Timeout;
+import top.nontage.jniil.agent.JNIILBootstrap;
+import top.nontage.jniil.monitor.CallerDetail;
+import top.nontage.jniil.monitor.InvocationControl;
+import top.nontage.jniil.monitor.InvocationListener;
+import top.nontage.jniil.monitor.InvocationMonitor;
 import top.nontage.jniil.test.target.MonitorTarget;
 
 import java.lang.reflect.Executable;
@@ -11,23 +18,46 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("InvocationMonitor Test Suite")
+@Timeout(60)
 public class MonitorTest {
 
     private MonitorTarget target;
+
+    /**
+     * The monitor itself needs the framework, so installing here (instead of relying on another test
+     * class having run first) makes this suite runnable on its own.
+     */
+    @BeforeAll
+    static void installFramework() {
+        JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);
+    }
 
     @BeforeEach
     void setUp() {
         target = new MonitorTarget("TestUser", 25, 1000);
     }
 
+    /**
+     * The injected dispatch call stays in the bytecode, but without listeners it becomes a no-op, so
+     * clearing the registry is enough to isolate tests from each other.
+     */
+    @AfterEach
+    void tearDown() {
+        InvocationMonitor.reset();
+    }
+
     @Test
     @DisplayName("Test 1: Method-specific monitoring")
     void testMethodSpecificMonitoring() throws Exception {
         AtomicBoolean called = new AtomicBoolean(false);
+        AtomicReference<Object> observedArgument = new AtomicReference<>();
         Method method = MonitorTarget.class.getMethod("deposit", int.class);
 
         InvocationMonitor.register(method, new InvocationListener() {
@@ -36,12 +66,14 @@ public class MonitorTest {
                                  Executable targetMethod,
                                  Object[] args, InvocationControl control) {
                 called.set(true);
-                assertEquals(500, args[0]);
+                observedArgument.set(args[0]);
             }
         });
 
         target.deposit(500);
-        assertTrue(called.get());
+
+        assertTrue(called.get(), "listener must be invoked");
+        assertEquals(500, observedArgument.get(), "listener must see the real argument");
     }
 
     @Test
@@ -63,8 +95,7 @@ public class MonitorTest {
             }
         });
 
-        int balance = target.getBalance();
-        assertEquals(9999, balance);
+        assertEquals(9999, target.getBalance());
     }
 
     @Test
@@ -88,7 +119,7 @@ public class MonitorTest {
         });
 
         new MonitorTarget("NewUser", 30);
-        assertTrue(called.get());
+        assertTrue(called.get(), "constructor listener must be invoked");
     }
 
     @Test
@@ -101,9 +132,7 @@ public class MonitorTest {
             public void onInvoke(CallerDetail callerDetail, Object target,
                                  Executable targetMethod,
                                  Object[] args, InvocationControl control) {
-                String username = (String) args[0];
-                if ("blocked".equals(username)) {
-                    control.cancel();
+                if ("blocked".equals(args[0])) {
                     control.setReturnValue("BLOCKED");
                 }
             }
@@ -114,8 +143,7 @@ public class MonitorTest {
             }
         });
 
-        String result = target.processLogin("blocked", "anything");
-        assertEquals("BLOCKED", result);
+        assertEquals("BLOCKED", target.processLogin("blocked", "anything"));
     }
 
     @Test
@@ -123,7 +151,9 @@ public class MonitorTest {
     void testClassMatcher() throws Exception {
         AtomicBoolean matched = new AtomicBoolean(false);
 
-        InvocationMonitor.matchClass("top.nontage.jniil.test.target.MonitorTarget")
+        // matchClass() cannot apply the matcher right away: filters/listeners are configured afterwards,
+        // so the matcher has to be applied explicitly once it is fully built.
+        InvocationMonitor.matchClass(MonitorTarget.class)
                 .methodNameStartsWith("calc")
                 .withListener(new InvocationListener() {
                     @Override
@@ -139,17 +169,16 @@ public class MonitorTest {
                     }
                 });
 
-        InvocationMonitor.applyMatchersToAllLoadedClasses();
+        InvocationMonitor.applyMatchersToClass(MonitorTarget.class);
 
         target.calculateBonus(100, 2);
-        assertTrue(matched.get());
+        assertTrue(matched.get(), "matcher-registered listener must be invoked");
     }
 
     @Test
     @DisplayName("Test 6: Parameter manipulation - cap withdrawal")
     void testParameterManipulation() throws Exception {
         MonitorTarget freshTarget = new MonitorTarget("Fresh", 20, 10000);
-
         Method withdrawMethod = MonitorTarget.class.getMethod("withdraw", int.class);
 
         InvocationMonitor.register(withdrawMethod, new InvocationListener() {
@@ -159,10 +188,8 @@ public class MonitorTest {
                                  Object[] args, InvocationControl control) {
                 int amount = (int) args[0];
                 if (amount > 500) {
-                    MonitorTarget t = (MonitorTarget) target;
-                    t.withdraw(500);
-                    control.cancel();
-                    control.setReturnValue(true);
+                    // No re-entrant call: modifying the argument is what listeners are for.
+                    args[0] = 500;
                 }
             }
 
@@ -172,13 +199,12 @@ public class MonitorTest {
             }
         });
 
-        freshTarget.withdraw(2000);
+        assertTrue(freshTarget.withdraw(2000), "withdrawal should succeed with the capped amount");
 
         Field balanceField = MonitorTarget.class.getDeclaredField("balance");
         balanceField.setAccessible(true);
-        int actualBalance = balanceField.getInt(freshTarget);
-
-        assertEquals(9500, actualBalance, "Withdrawal should be capped to 500");
+        assertEquals(9500, balanceField.getInt(freshTarget),
+                "the listener's argument change must reach the method body");
     }
 
     @Test
@@ -207,8 +233,6 @@ public class MonitorTest {
 
         InvocationMonitor.unregister(method, listener);
         target.getName();
-        assertEquals(1, callCount.get());
+        assertEquals(1, callCount.get(), "an unregistered listener must not be called again");
     }
-
-
 }

@@ -39,57 +39,25 @@ public class JNIILPokaYoke {
                 }
             }
             if (isCore && loadedClass.getClassLoader() != null) {
+                ClassLoader actual = loadedClass.getClassLoader();
                 throw new IllegalStateException(
-                        "\n[JNIIL-POKA-YOKE] FATAL: Core class '" + name + "' was loaded by " + loadedClass.getClassLoader().getClass().getSimpleName() + ", but it must be in Bootstrap ClassLoader.\n" +
-                                "  Current loader: " + loadedClass.getClassLoader().getClass().getName() + " @" +
-                                Integer.toHexString(System.identityHashCode(loadedClass.getClassLoader())) + "\n" +
-                                "CAUSE: A JNIIL core class was referenced or loaded before JNIILBootstrap.install() was completed.\n" +
-                                "SOLUTION:\n" +
-                                "  1. Move JNIILBootstrap.install() to the FIRST line of your program start method.\n" +
-                                "  2. Do NOT use JNIIL core components in the same class that calls install().\n" +
-                                "     (Restricted Core Components & Prefixes:\n" +
-                                "      - " + String.join("\n      - ", CORES) + "\n)\n"
+                        "\n[JNIIL-POKA-YOKE] FATAL: Core class '" + name + "' was loaded by "
+                                + actual.getClass().getSimpleName()
+                                + ", but it must be in the Bootstrap ClassLoader.\n"
+                                + "  Current loader:  " + actual.getClass().getName() + " @"
+                                + Integer.toHexString(System.identityHashCode(actual)) + "\n"
+                                + "  Expected loader: null (Bootstrap ClassLoader)\n"
+                                + "CAUSE: A JNIIL core class was referenced or loaded before JNIILBootstrap.install() completed.\n"
+                                + "SOLUTION:\n"
+                                + "  1. Move JNIILBootstrap.install() to the FIRST line of your program start method.\n"
+                                + "  2. Do NOT use JNIIL core components in the same class that calls install(),\n"
+                                + "     and put InvocationMonitor usage into a separate class.\n"
+                                + "     (Restricted Core Components & Prefixes:\n"
+                                + "      - " + String.join("\n      - ", CORES) + "\n)"
                 );
             }
         }
         AccessorInitializer.init();
-        checkInvocationMonitor();
     }
 
-    // Make sure no one use InvocationMonitor in the same class that calls install().
-    // This check cannot be placed inside the Invocation module because doing so would
-    // cause the module to reference its own classes during initialization, triggering
-    // a circular dependency and resulting in LinkageError.
-    private static void checkInvocationMonitor() {
-        try {
-            Class<?> clazz = Class.forName("top.nontage.jniil.monitor.InvocationListener");
-            if (clazz.getClassLoader() != null) {
-                throw new IllegalStateException(
-                        "\n[JNIIL] FATAL: InvocationMonitor must be loaded by Bootstrap ClassLoader (null)\n" +
-                                "  Current loader: " + clazz.getClassLoader().getClass().getName() + " @" +
-                                Integer.toHexString(System.identityHashCode(clazz.getClassLoader())) + "\n" +
-                                "\n" +
-                                "CAUSE: JNIIL class was referenced before JNIILBootstrap.install() was called,\n" +
-                                "       or JNIILBootstrap.install() is in the same class as InvocationMonitor.\n" +
-                                "\n" +
-                                "SOLUTION:\n" +
-                                "  1. Move JNIILBootstrap.install() to the FIRST line of your program start method.\n" +
-                                "  2. Do NOT use InvocationMonitor in the same class that calls install().\n" +
-                                "  3. Separate InvocationMonitor usage into a different class.\n" +
-                                "\n" +
-                                "EXAMPLE:\n" +
-                                "  public static void main(String[] args) throws Exception {\n" +
-                                "      JNIILBootstrap.install(MODE);  // ← FIRST!\n" +
-                                "      // ... your code ...\n" +
-                                "  }\n" +
-                                "  // Use InvocationMonitor in a DIFFERENT class\n" +
-                                "\n" +
-                                "Current loader: " + clazz.getClassLoader() + "\n" +
-                                "Expected loader: null (Bootstrap ClassLoader)"
-                );
-            }
-        } catch (ClassNotFoundException ignored) {
-            //
-        }
-    }
 }

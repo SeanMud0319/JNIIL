@@ -63,6 +63,14 @@ tasks.shadowJar {
     relocate 'org.objectweb.asm', 'top.nontage.relocated.asm'
     mergeServiceFiles()
     configurations = [project.configurations.runtimeClasspath]
+
+    // The bundled libraries require their notices to be preserved in the distributed artifact.
+    from('LICENSE') {
+        into 'META-INF'
+    }
+    from('THIRD-PARTY-NOTICES.md') {
+        into 'META-INF'
+    }
 }
 
 tasks.withType(Test).configureEach {
@@ -83,9 +91,20 @@ tasks.withType(Test).configureEach {
 }
 
 tasks.withType(JavaExec).configureEach {
-    dependsOn shadowJarTest
-    def testJar = tasks.shadowJarTest.archiveFile.get().asFile
-    classpath = files(testJar) + sourceSets.main.runtimeClasspath
+    dependsOn shadowJarTest, testClasses
+    def testJar = tasks.shadowJarTest.getArchiveFile().get().asFile
+    // The run* examples live in the test source set, so its output must be on the classpath too.
+    classpath = files(testJar) +
+            sourceSets.test.output +
+            sourceSets.test.runtimeClasspath
+
+    // The examples demonstrate MODE.ATTACH_API, which requires allowing self-attach
+    // (see JNIILBootstrap's class javadoc).
+    jvmArgs '-Djdk.attach.allowAttachSelf=true'
+    if (JavaVersion.current().isJava9Compatible()) {
+        jvmArgs '--add-opens', 'java.base/jdk.internal.misc=ALL-UNNAMED'
+        jvmArgs '--add-exports', 'java.management/sun.management=ALL-UNNAMED'
+    }
 }
 
 test {
@@ -154,7 +173,7 @@ tasks.register('testJvmContext', Test) {
 }
 
 tasks.register("testClassInjector", Test) {
-    include '**/ClassInjecotrTest.class'
+    include '**/ClassInjectorTest.class'
     group = 'verification'
 }
 

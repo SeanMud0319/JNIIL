@@ -21,6 +21,11 @@ public class MethodInfoCodeGenerator {
     private final String[] localsToCapture;
     private final boolean isOverwrite;
 
+    /**
+     * Constructors cannot hand out {@code this} before super() and cannot return early.
+     */
+    private final boolean isConstructor;
+
     public MethodInfoCodeGenerator(Method injectionMethod, ClassNode targetClass, MethodNode targetMethod,
                                    boolean isTargetStatic, String[] localsToCapture, boolean isOverwrite) {
         this.injectionMethod = injectionMethod;
@@ -29,6 +34,7 @@ public class MethodInfoCodeGenerator {
         this.isTargetStatic = isTargetStatic;
         this.localsToCapture = localsToCapture;
         this.isOverwrite = isOverwrite;
+        this.isConstructor = "<init>".equals(targetMethod.name);
     }
 
     public InsnList generate() {
@@ -39,9 +45,39 @@ public class MethodInfoCodeGenerator {
         callInjectionMethod(list, infoVar);
         writeBackArguments(list, infoVar);
         writeBackLocals(list, infoVar);
-        handleCancellation(list, infoVar);
+        // A constructor must run super() before returning; an early return would produce an
+        // uninitialized object, so cancellation is not honoured inside <init>.
+        if (!isConstructor) {
+            handleCancellation(list, infoVar);
+        }
         if (isOverwrite) {
             appendDefaultReturn(list);
+        }
+        return list;
+    }
+
+    /**
+     * Code for an {@code @After} hook that is installed immediately before one return instruction.
+     *
+     * <p>A pending return value cannot stay on the operand stack while the hook runs, so it is moved
+     * into a fresh local slot first and pushed back afterwards for the original return instruction to
+     * consume. A cancelled hook returns early with its own value and never reaches the reload.</p>
+     */
+    public InsnList generateForReturn() {
+        Type returnType = Type.getReturnType(targetMethod.desc);
+        InsnList list = new InsnList();
+
+        int valueSlot = -1;
+        if (returnType.getSort() != Type.VOID) {
+            valueSlot = targetMethod.maxLocals;
+            targetMethod.maxLocals += returnType.getSize();
+            list.add(new VarInsnNode(returnType.getOpcode(Opcodes.ISTORE), valueSlot));
+        }
+
+        list.add(generate());
+
+        if (valueSlot >= 0) {
+            list.add(new VarInsnNode(returnType.getOpcode(Opcodes.ILOAD), valueSlot));
         }
         return list;
     }
@@ -70,12 +106,21 @@ public class MethodInfoCodeGenerator {
         Type[] argTypes = Type.getArgumentTypes(anchor.desc);
         Type returnType = Type.getReturnType(anchor.desc);
 
+        // Redirecting `new Foo(...)` means INVOKESPECIAL Foo.<init>, whose operand stack layout is
+        // [uninitializedFoo, uninitializedFoo, args...] (the NEW + DUP pair). Those two uninitialized
+        // references cannot be stored in a local, so they are dropped instead of being treated as a
+        // receiver. The hook is expected to build the replacement instance itself and hand it back via
+        // InvokeRedirectInfo.setReturnValue(). This mirrors what SpongePowered Mixin's @Redirect does
+        // for NEW/<init> (with the same restriction: only static handlers, since `this` may still be
+        // uninitialized at that point).
+        boolean isConstructorCall = opcode == Opcodes.INVOKESPECIAL && "<init>".equals(anchor.name);
+
         InsnList list = new InsnList();
 
         String methodInfoClass = MethodInfo.class.getName().replace('.', '/');
         list.add(new TypeInsnNode(Opcodes.NEW, methodInfoClass));
         list.add(new InsnNode(Opcodes.DUP));
-        if (isTargetStatic) {
+        if (isTargetStatic || isConstructor) {
             list.add(new InsnNode(Opcodes.ACONST_NULL));
         } else {
             list.add(new VarInsnNode(Opcodes.ALOAD, 0));
@@ -100,7 +145,7 @@ public class MethodInfoCodeGenerator {
             cursor += argTypes[i].getSize();
         }
         int receiverSlot = -1;
-        if (!isStaticInvoke) {
+        if (!isStaticInvoke && !isConstructorCall) {
             receiverSlot = cursor;
             cursor += 1;
         }
@@ -109,7 +154,10 @@ public class MethodInfoCodeGenerator {
         for (int i = argTypes.length - 1; i >= 0; i--) {
             list.add(new VarInsnNode(argTypes[i].getOpcode(Opcodes.ISTORE), argSlots[i]));
         }
-        if (!isStaticInvoke) {
+        if (isConstructorCall) {
+            // Drop the NEW result and its DUP: only the hook's return value is used from here on.
+            list.add(new InsnNode(Opcodes.POP2));
+        } else if (!isStaticInvoke) {
             list.add(new VarInsnNode(Opcodes.ASTORE, receiverSlot));
         }
 
@@ -124,7 +172,7 @@ public class MethodInfoCodeGenerator {
             list.add(new VarInsnNode(Opcodes.ALOAD, arrayVar));
             list.add(loadIntConst(i));
             list.add(new VarInsnNode(argTypes[i].getOpcode(Opcodes.ILOAD), argSlots[i]));
-            boxIfPrimitive(list, argTypes[i]);
+            TypeConverter.box(list, argTypes[i]);
             list.add(new InsnNode(Opcodes.AASTORE));
         }
 
@@ -134,13 +182,16 @@ public class MethodInfoCodeGenerator {
         list.add(new TypeInsnNode(Opcodes.NEW, redirectInfoClass));
         list.add(new InsnNode(Opcodes.DUP));
         list.add(new VarInsnNode(Opcodes.ALOAD, infoVar));
-        if (isStaticInvoke) {
+        if (isStaticInvoke || isConstructorCall) {
+            // A redirected constructor has no receiver object: the instance is what the hook returns.
             list.add(new InsnNode(Opcodes.ACONST_NULL));
         } else {
             list.add(new VarInsnNode(Opcodes.ALOAD, receiverSlot));
         }
         list.add(new VarInsnNode(Opcodes.ALOAD, arrayVar));
-        list.add(new LdcInsnNode(returnType.getDescriptor()));
+        // For a constructor, describe the object type the hook must return rather than the V of <init>.
+        list.add(new LdcInsnNode(isConstructorCall ? Type.getObjectType(anchor.owner).getDescriptor()
+                : returnType.getDescriptor()));
         list.add(new MethodInsnNode(
                 Opcodes.INVOKESPECIAL,
                 redirectInfoClass,
@@ -161,8 +212,11 @@ public class MethodInfoCodeGenerator {
                 "(" + redirectInfoDesc + ")V",
                 false));
 
-        if (returnType.getSort() != Type.VOID) {
-            pushRedirectReturnValue(list, redirectInfoVar, returnType);
+        // For a constructor the descriptor return type is V, but the stack slot we must leave behind
+        // is the constructed object, i.e. the owner type.
+        Type valueType = isConstructorCall ? Type.getObjectType(anchor.owner) : returnType;
+        if (valueType.getSort() != Type.VOID) {
+            pushRedirectReturnValue(list, redirectInfoVar, valueType);
         }
 
         return list;
@@ -204,47 +258,7 @@ public class MethodInfoCodeGenerator {
     }
 
     private static AbstractInsnNode loadIntConst(int value) {
-        if (value >= -1 && value <= 5) {
-            return new InsnNode(Opcodes.ICONST_0 + value);
-        }
-        if (value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE) {
-            return new IntInsnNode(Opcodes.BIPUSH, value);
-        }
-        if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
-            return new IntInsnNode(Opcodes.SIPUSH, value);
-        }
-        return new LdcInsnNode(value);
-    }
-
-    private static void boxIfPrimitive(InsnList list, Type t) {
-        switch (t.getSort()) {
-            case Type.BOOLEAN:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false));
-                break;
-            case Type.BYTE:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", false));
-                break;
-            case Type.CHAR:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", false));
-                break;
-            case Type.SHORT:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", false));
-                break;
-            case Type.INT:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false));
-                break;
-            case Type.LONG:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false));
-                break;
-            case Type.FLOAT:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false));
-                break;
-            case Type.DOUBLE:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false));
-                break;
-            default:
-                break;
-        }
+        return TypeConverter.loadIntConst(value);
     }
 
     private static void unboxAndPush(InsnList list, Type type) {
@@ -293,7 +307,9 @@ public class MethodInfoCodeGenerator {
         list.add(new TypeInsnNode(Opcodes.NEW, methodInfoClass));
         list.add(new InsnNode(Opcodes.DUP));
 
-        if (isTargetStatic) {
+        if (isTargetStatic || isConstructor) {
+            // A constructor's `this` is uninitialized until super()/this() returns, so it must not be
+            // used here (that would be a VerifyError). Expose null as the instance instead.
             list.add(new InsnNode(Opcodes.ACONST_NULL));
         } else {
             list.add(new VarInsnNode(Opcodes.ALOAD, 0));
@@ -367,7 +383,7 @@ public class MethodInfoCodeGenerator {
                         false
                 ));
             } else {
-                Map<String, Integer> localVarSlots = getLocalVarSlots();
+                Map<String, Integer> localVarSlots = LocalVariableTable.slotsByName(targetMethod);
                 Integer slot = localVarSlots.get(parsed.original);
                 if (slot != null) {
                     list.add(new VarInsnNode(Opcodes.ALOAD, infoVar));
@@ -464,7 +480,8 @@ public class MethodInfoCodeGenerator {
                     "(I)Ljava/lang/Object;",
                     false
             ));
-            unboxAndStoreToLocal(list, argTypes[i], localIndex);
+            TypeConverter.unbox(list, argTypes[i]);
+            list.add(new VarInsnNode(argTypes[i].getOpcode(Opcodes.ISTORE), localIndex));
             localIndex += argTypes[i].getSize();
         }
     }
@@ -498,10 +515,11 @@ public class MethodInfoCodeGenerator {
                     );
                 }
 
-                unboxAndStoreToLocal(list, varType, slot);
+                TypeConverter.unbox(list, varType);
+                list.add(new VarInsnNode(varType.getOpcode(Opcodes.ISTORE), slot));
             } else {
-                Map<String, Integer> localVarSlots = getLocalVarSlots();
-                Map<String, Type> localVarTypes = getLocalVarTypes();
+                Map<String, Integer> localVarSlots = LocalVariableTable.slotsByName(targetMethod);
+                Map<String, Type> localVarTypes = LocalVariableTable.typesByName(targetMethod);
                 Integer slot = localVarSlots.get(parsed.original);
                 Type varType = localVarTypes.get(parsed.original);
                 if (slot == null || varType == null) continue;
@@ -515,7 +533,8 @@ public class MethodInfoCodeGenerator {
                         "(Ljava/lang/String;)Ljava/lang/Object;",
                         false
                 ));
-                unboxAndStoreToLocal(list, varType, slot);
+                TypeConverter.unbox(list, varType);
+                list.add(new VarInsnNode(varType.getOpcode(Opcodes.ISTORE), slot));
             }
         }
     }
@@ -551,57 +570,6 @@ public class MethodInfoCodeGenerator {
         list.add(notCancelled);
     }
 
-    private void unboxAndStoreToLocal(InsnList list, Type type, int slot) {
-        switch (type.getSort()) {
-            case Type.BOOLEAN:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Boolean"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.BYTE:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Byte"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Byte", "byteValue", "()B", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.CHAR:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Character"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Character", "charValue", "()C", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.SHORT:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Short"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Short", "shortValue", "()S", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.INT:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.LONG:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "longValue", "()J", false));
-                list.add(new VarInsnNode(Opcodes.LSTORE, slot));
-                break;
-            case Type.FLOAT:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "floatValue", "()F", false));
-                list.add(new VarInsnNode(Opcodes.FSTORE, slot));
-                break;
-            case Type.DOUBLE:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "doubleValue", "()D", false));
-                list.add(new VarInsnNode(Opcodes.DSTORE, slot));
-                break;
-            case Type.ARRAY:
-            case Type.OBJECT:
-            default:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, type.getInternalName()));
-                list.add(new VarInsnNode(Opcodes.ASTORE, slot));
-                break;
-        }
-    }
-
     private void appendDefaultReturn(InsnList list) {
         int returnOpcode = TypeConverter.getReturnOpcode(targetMethod.desc);
         if (returnOpcode == Opcodes.RETURN) {
@@ -635,18 +603,6 @@ public class MethodInfoCodeGenerator {
         }
     }
 
-    private Map<String, Type> getLocalVarTypes() {
-        Map<String, Type> types = new HashMap<>();
-        if (targetMethod.localVariables != null) {
-            for (LocalVariableNode lv : targetMethod.localVariables) {
-                if (!lv.name.equals("this")) {
-                    types.put(lv.name, Type.getType(lv.desc));
-                }
-            }
-        }
-        return types;
-    }
-
     private boolean[] getParameterFinalFlags() {
         Type[] argTypes = Type.getArgumentTypes(targetMethod.desc);
         boolean[] isFinal = new boolean[argTypes.length];
@@ -659,18 +615,6 @@ public class MethodInfoCodeGenerator {
         }
 
         return isFinal;
-    }
-
-    private Map<String, Integer> getLocalVarSlots() {
-        Map<String, Integer> slots = new HashMap<>();
-        if (targetMethod.localVariables != null) {
-            for (LocalVariableNode lv : targetMethod.localVariables) {
-                if (!lv.name.equals("this")) {
-                    slots.put(lv.name, lv.index);
-                }
-            }
-        }
-        return slots;
     }
 
     private String getMethodDescriptor(Method method) {

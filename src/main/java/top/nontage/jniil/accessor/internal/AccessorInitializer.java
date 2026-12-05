@@ -14,6 +14,8 @@ import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.UnsafeUtil;
 
 import java.security.ProtectionDomain;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.objectweb.asm.Opcodes.*;
 
@@ -32,8 +34,11 @@ import static org.objectweb.asm.Opcodes.*;
  * </ul>
  */
 public class AccessorInitializer {
-    private static boolean initialize = false;
-    private static Class<?> accessorRegistry;
+    private static final String REGISTRY_CLASS_NAME = "top.nontage.jniil.accessor.AccessorRegistry";
+
+    private static volatile boolean initialize = false;
+    private static volatile Class<?> accessorRegistry;
+    private static volatile Throwable initFailure;
 
     private static final boolean IS_JAVA_8;
 
@@ -47,29 +52,57 @@ public class AccessorInitializer {
         IS_JAVA_8 = is8;
     }
 
+    /**
+     * Defines the shared registry and installs the ClassLoader hooks, exactly once.
+     *
+     * <p>Guarded so that two threads cannot define the same registry class (which would fail with a
+     * {@code LinkageError}) and so a failed attempt is reported consistently instead of leaving a
+     * half-initialized state behind.</p>
+     */
     public static void init() {
         if (initialize) return;
-        initialize = true;
-        try {
-            accessorRegistry = InjectionUtil.findClassAcrossClassLoaders("top.nontage.jniil.accessor.AccessorRegistry");
-        } catch (ClassNotFoundException ignored) {
-            try {
-                accessorRegistry = UnsafeUtil.defineClass("top.nontage.jniil.accessor.AccessorRegistry", null, generateRegistryBytecode());
-                boolean verify = JNIIL.isJvmVerifyToggle();
-                try {
-                    if (verify) JNIIL.setJvmVerifyToggle(false);
-                    new InstructionInjector().inject(new DefineClassPatch());
-                    if (IS_JAVA_8) {
-                        new InstructionInjector().inject(new DelegatingClassLoaderPatch());
-                    } else {
-                        new InstructionInjector().inject(new BuiltinClassLoaderPatch());
-                    }
-                } finally {
-                    if (verify) JNIIL.setJvmVerifyToggle(true);
-                }
-            } catch (Exception e) {
-                throw new RuntimeException("Failed to initialize AccessorRegistry", e);
+
+        synchronized (AccessorInitializer.class) {
+            if (initialize) return;
+            if (initFailure != null) {
+                throw new IllegalStateException("Accessor initialization already failed", initFailure);
             }
+
+            try {
+                Class<?> existing = findExistingRegistry();
+                if (existing == null) {
+                    existing = UnsafeUtil.defineClass(REGISTRY_CLASS_NAME, null, generateRegistryBytecode());
+                    installClassLoaderHooks();
+                }
+                accessorRegistry = existing;
+                initialize = true;
+            } catch (Throwable t) {
+                initFailure = t;
+                throw new IllegalStateException("Failed to initialize AccessorRegistry", t);
+            }
+        }
+    }
+
+    private static Class<?> findExistingRegistry() {
+        try {
+            return InjectionUtil.findClassAcrossClassLoaders(REGISTRY_CLASS_NAME);
+        } catch (ClassNotFoundException notFound) {
+            return null;
+        }
+    }
+
+    private static void installClassLoaderHooks() throws Exception {
+        boolean verify = JNIIL.isJvmVerifyToggle();
+        try {
+            if (verify) JNIIL.setJvmVerifyToggle(false);
+            new InstructionInjector().inject(new DefineClassPatch());
+            if (IS_JAVA_8) {
+                new InstructionInjector().inject(new DelegatingClassLoaderPatch());
+            } else {
+                new InstructionInjector().inject(new BuiltinClassLoaderPatch());
+            }
+        } finally {
+            if (verify) JNIIL.setJvmVerifyToggle(true);
         }
     }
 
@@ -141,24 +174,7 @@ public class AccessorInitializer {
         @At(opcode = ALOAD, identifier = "0")
         @Override
         public InsnList apply(InsnContext ctx, InsnList insns) {
-            InsnList inst = new InsnList();
-            LabelNode notFound = new LabelNode();
-
-            inst.add(new VarInsnNode(ALOAD, 1));
-            inst.add(new InsnNode(DUP));
-            inst.add(new LdcInsnNode("$$ImplByJNIIL$$"));
-            inst.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "contains",
-                    "(Ljava/lang/CharSequence;)Z", false));
-            inst.add(new JumpInsnNode(IFEQ, notFound));
-            inst.add(new MethodInsnNode(INVOKESTATIC,
-                    "top/nontage/jniil/accessor/AccessorRegistry",
-                    "find", "(Ljava/lang/String;)Ljava/lang/Class;", false));
-            inst.add(new InsnNode(DUP));
-            inst.add(new JumpInsnNode(IFNULL, notFound));
-            inst.add(new InsnNode(ARETURN));
-            inst.add(notFound);
-            inst.add(new InsnNode(POP));
-            return inst;
+            return loadClassHook();
         }
     }
 
@@ -172,26 +188,32 @@ public class AccessorInitializer {
         @At(opcode = ALOAD, identifier = "0")
         @Override
         public InsnList apply(InsnContext ctx, InsnList insns) {
-            InsnList inst = new InsnList();
-            LabelNode notFound = new LabelNode();
-
-            inst.add(new VarInsnNode(ALOAD, 1));
-            inst.add(new InsnNode(DUP));
-            inst.add(new LdcInsnNode("$$ImplByJNIIL$$"));
-            inst.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "contains",
-                    "(Ljava/lang/CharSequence;)Z", false));
-            inst.add(new JumpInsnNode(IFEQ, notFound));
-            inst.add(new MethodInsnNode(INVOKESTATIC,
-                    "top/nontage/jniil/accessor/AccessorRegistry",
-                    "find", "(Ljava/lang/String;)Ljava/lang/Class;", false));
-            inst.add(new InsnNode(DUP));
-            inst.add(new JumpInsnNode(IFNULL, notFound));
-            inst.add(new InsnNode(ARETURN));
-            inst.add(notFound);
-            inst.add(new InsnNode(POP));
-
-            return inst;
+            return loadClassHook();
         }
+    }
+
+    /**
+     * Code shared by the two loadClass hooks: answer "$$ImplByJNIIL$$" lookups from the registry.
+     */
+    private static InsnList loadClassHook() {
+        InsnList inst = new InsnList();
+        LabelNode notFound = new LabelNode();
+
+        inst.add(new VarInsnNode(ALOAD, 1));
+        inst.add(new InsnNode(DUP));
+        inst.add(new LdcInsnNode("$$ImplByJNIIL$$"));
+        inst.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "contains",
+                "(Ljava/lang/CharSequence;)Z", false));
+        inst.add(new JumpInsnNode(IFEQ, notFound));
+        inst.add(new MethodInsnNode(INVOKESTATIC,
+                "top/nontage/jniil/accessor/AccessorRegistry",
+                "find", "(Ljava/lang/String;)Ljava/lang/Class;", false));
+        inst.add(new InsnNode(DUP));
+        inst.add(new JumpInsnNode(IFNULL, notFound));
+        inst.add(new InsnNode(ARETURN));
+        inst.add(notFound);
+        inst.add(new InsnNode(POP));
+        return inst;
     }
 
     private static class DefineClassPatch implements InsnInjectable {
@@ -204,8 +226,13 @@ public class AccessorInitializer {
         @Override
         public InsnList apply(InsnContext ctx, InsnList insns) {
             InsnList inst = new InsnList();
+            LabelNode tryStart = new LabelNode();
+            LabelNode tryEnd = new LabelNode();
+            LabelNode onError = new LabelNode();
             LabelNode notBootAccessor = new LabelNode();
+            LabelNode continueLabel = new LabelNode();
 
+            inst.add(tryStart);
             inst.add(new VarInsnNode(ALOAD, 1));
             inst.add(new InsnNode(DUP));
             inst.add(new JumpInsnNode(IFNULL, notBootAccessor));
@@ -254,9 +281,31 @@ public class AccessorInitializer {
                     false));
 
             inst.add(new InsnNode(ARETURN));
+            inst.add(tryEnd);
+
+            // Any failure here (ASM error, Unsafe blocked, UnsafeUtil missing from the bootstrap
+            // loader, ...) must never escape ClassLoader.defineClass: it would break class loading for
+            // the whole JVM. Report it once and fall through to the original implementation.
+            inst.add(onError);
+            inst.add(new InsnNode(DUP));
+            inst.add(new MethodInsnNode(INVOKESTATIC,
+                    "top/nontage/jniil/utils/AccessorUtil",
+                    "reportHookFailure",
+                    "(Ljava/lang/Throwable;)V", false));
+            inst.add(new InsnNode(POP));
+            inst.add(new JumpInsnNode(GOTO, continueLabel));
 
             inst.add(notBootAccessor);
             inst.add(new InsnNode(POP));
+
+            inst.add(continueLabel);
+
+            List<TryCatchBlockNode> handlers = ctx.method().tryCatchBlocks;
+            if (handlers == null) {
+                handlers = new ArrayList<>();
+                ctx.method().tryCatchBlocks = handlers;
+            }
+            handlers.add(new TryCatchBlockNode(tryStart, tryEnd, onError, null));
 
             return inst;
         }

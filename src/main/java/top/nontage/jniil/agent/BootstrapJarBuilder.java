@@ -4,7 +4,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
@@ -12,9 +15,16 @@ import java.util.zip.ZipOutputStream;
 
 public class BootstrapJarBuilder {
 
+    /**
+     * Temporary jars created by this JVM only. Deleting by filename prefix across the whole tmp
+     * directory would race with other JVMs (and other users) running JNIIL at the same time.
+     */
+    private static final List<File> TEMP_JARS = Collections.synchronizedList(new ArrayList<File>());
+
     private static boolean hasRelocated = false;
 
     public static File createFilteredBootstrapJar(File originalJar) throws IOException {
+        cleanupTempJars();
         hasRelocated = false;
 
         try (JarFile jarFile = new JarFile(originalJar)) {
@@ -30,6 +40,7 @@ public class BootstrapJarBuilder {
 
         File filteredJar = File.createTempFile("jniil-bootstrap-filtered", ".jar");
         filteredJar.deleteOnExit();
+        TEMP_JARS.add(filteredJar);
 
         try (JarFile jarFile = new JarFile(originalJar);
              ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(filteredJar.toPath()))) {
@@ -57,16 +68,29 @@ public class BootstrapJarBuilder {
         return filteredJar;
     }
 
-    public static void deleteTempJar(String fileNamePrefix) {
-        try {
-            File tempDir = new File(System.getProperty("java.io.tmpdir"));
-            File[] files = tempDir.listFiles((dir, name) -> name.startsWith(fileNamePrefix) && name.endsWith(".jar"));
-            if (files == null) return;
-            for (File file : files) {
-                file.delete();
+    /**
+     * Deletes the temporary jars created by <b>this</b> JVM so repeated installs do not pile up.
+     *
+     * <p>Only files this process created are touched; a prefix scan of {@code java.io.tmpdir} would
+     * delete jars belonging to other concurrently running JVMs.</p>
+     */
+    public static void cleanupTempJars() {
+        synchronized (TEMP_JARS) {
+            for (File file : TEMP_JARS) {
+                if (file.exists() && !file.delete()) {
+                    System.err.println("[JNIIL] Could not delete temporary jar " + file.getAbsolutePath());
+                }
             }
-        } catch (Exception ignored) {
+            TEMP_JARS.clear();
         }
+    }
+
+    /**
+     * @deprecated use {@link #cleanupTempJars()}; the prefix scan was unsafe with concurrent JVMs.
+     */
+    @Deprecated
+    public static void deleteTempJar(String fileNamePrefix) {
+        cleanupTempJars();
     }
 
     private static boolean shouldKeepClass(String className) {

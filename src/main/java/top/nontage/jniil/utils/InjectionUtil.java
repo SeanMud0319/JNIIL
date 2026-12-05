@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandleProxies;
 import java.lang.invoke.MethodHandles;
@@ -90,9 +91,24 @@ public class InjectionUtil {
         }
     }
 
+    /**
+     * Writes class bytes to {@code path} (mostly a debugging aid).
+     *
+     * <p>Missing parent directories are created. The path is used verbatim, so callers are responsible
+     * for passing a sane location.</p>
+     *
+     * @throws IllegalArgumentException if the bytes or the path are missing
+     * @throws RuntimeException         if the file cannot be written
+     */
     public static void dumpClass(byte[] bytes, String path) {
+        if (bytes == null || bytes.length == 0) {
+            throw new IllegalArgumentException("Cannot dump class: no bytecode was provided");
+        }
+        if (path == null || path.trim().isEmpty()) {
+            throw new IllegalArgumentException("Cannot dump class: the target path is empty");
+        }
         try {
-            Path out = Paths.get(path);
+            Path out = Paths.get(path).toAbsolutePath();
             Path parent = out.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
@@ -107,39 +123,45 @@ public class InjectionUtil {
         try {
             return Class.forName(className, false, loader);
         } catch (ClassNotFoundException e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("Class not found: " + className + " (classloader: "
+                    + (loader == null ? "bootstrap" : loader) + ")", e);
         }
     }
 
-    // Return the original bytes of the class in file
+    /**
+     * Reads a stream to its end (Java 8 compatible replacement for {@code InputStream.readAllBytes}).
+     */
+    public static byte[] readAllBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] data = new byte[4096];
+        int nRead;
+        while ((nRead = in.read(data, 0, data.length)) != -1) {
+            buffer.write(data, 0, nRead);
+        }
+        buffer.flush();
+        return buffer.toByteArray();
+    }
+
+    // Return the bytes of the class as found on disk
     public static byte[] getClassBytes(String className) throws IOException {
         String path = className.replace('.', '/') + ".class";
         try (InputStream in = ClassLoader.getSystemClassLoader().getResourceAsStream(path)) {
             if (in == null) throw new IOException("Class not found: " + path);
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] data = new byte[4096];
-            int nRead;
-            while ((nRead = in.read(data, 0, data.length)) != -1) {
-                buffer.write(data, 0, nRead);
-            }
-            buffer.flush();
-            return buffer.toByteArray();
+            return readAllBytes(in);
         }
     }
 
-    // Return the original bytes of the class in file
+    // Return the bytes of the class as found on disk
     public static byte[] getClassBytes(Class<?> clazz) throws IOException {
         String path = clazz.getName().replace('.', '/') + ".class";
-        try (InputStream in = clazz.getClassLoader().getResourceAsStream(path)) {
-            if (in == null) throw new IOException("Class not found: " + path);
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] data = new byte[4096];
-            int nRead;
-            while ((nRead = in.read(data, 0, data.length)) != -1) {
-                buffer.write(data, 0, nRead);
-            }
-            buffer.flush();
-            return buffer.toByteArray();
+        ClassLoader loader = clazz.getClassLoader();
+        // Bootstrap classes have a null classloader.
+        InputStream raw = loader != null
+                ? loader.getResourceAsStream(path)
+                : ClassLoader.getSystemResourceAsStream(path);
+        if (raw == null) throw new IOException("Class not found: " + path);
+        try (InputStream in = raw) {
+            return readAllBytes(in);
         }
     }
 
@@ -148,8 +170,17 @@ public class InjectionUtil {
         return getOriginalClassBytes(clazz.getName());
     }
 
-    // Return the class bytes in memory
+    /**
+     * Returns the class bytes the JVM currently holds for the given class.
+     *
+     * <p>Note: for a class JNIIL already instrumented this is <b>not</b> the pristine file on disk but
+     * the instrumented state (JNIIL's replay transformer answers the retransform request).</p>
+     *
+     * @throws ClassNotFoundException if the class is not loaded yet
+     * @throws IllegalStateException  if the JVM did not hand back any bytes
+     */
     public static byte[] getOriginalClassBytes(String targetClassName) throws Exception {
+        Instrumentation instrumentation = JNIIL.getInstrumentation();
         final byte[][] result = new byte[1][];
         ClassFileTransformer transformer = (loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
             if (className.equals(targetClassName.replace('.', '/'))) {
@@ -157,14 +188,27 @@ public class InjectionUtil {
             }
             return null;
         };
-        JNIIL.getInstrumentation().addTransformer(transformer, true);
-        for (Class<?> clazz : JNIIL.getInstrumentation().getAllLoadedClasses()) {
-            if (clazz.getName().equals(targetClassName)) {
-                JNIIL.getInstrumentation().retransformClasses(clazz);
-                break;
+
+        try {
+            instrumentation.addTransformer(transformer, true);
+            boolean retransformed = false;
+            for (Class<?> clazz : instrumentation.getAllLoadedClasses()) {
+                if (clazz.getName().equals(targetClassName)) {
+                    instrumentation.retransformClasses(clazz);
+                    retransformed = true;
+                    break;
+                }
             }
+            if (!retransformed) {
+                throw new ClassNotFoundException("Class is not loaded: " + targetClassName);
+            }
+        } finally {
+            instrumentation.removeTransformer(transformer);
         }
-        JNIIL.getInstrumentation().removeTransformer(transformer);
+
+        if (result[0] == null) {
+            throw new IllegalStateException("The JVM did not provide class bytes for " + targetClassName);
+        }
         return result[0];
     }
 
@@ -208,14 +252,6 @@ public class InjectionUtil {
         }
 
         return "L" + className.replace('.', '/') + ";";
-    }
-
-    // Just define class into exists ClassLoader
-    public static void injectClass(ClassLoader loader, String name, byte[] bytecode) throws Exception {
-        Method defineClass = ClassLoader.class.getDeclaredMethod(
-                "defineClass", String.class, byte[].class, int.class, int.class);
-        defineClass.setAccessible(true);
-        defineClass.invoke(loader, name, bytecode, 0, bytecode.length);
     }
 
     @FunctionalInterface

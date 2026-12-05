@@ -35,7 +35,7 @@ public class InjectionPointResolver {
             throw new UnsupportedOperationException("Override attribute is not available in FunctionalInjector.");
         }
         if (at != null && at.line() >= 0) return InjectionType.AT_LINE;
-        if (at != null && at.opcode() != 114514) return InjectionType.AT_OPCODE;
+        if (at != null && at.opcode() != At.UNSET_OPCODE) return InjectionType.AT_OPCODE;
         if (overwrite != null) return InjectionType.OVERWRITE;
         if (invokeRedirect != null) return InjectionType.INVOKE_REDIRECT;
         throw new IllegalArgumentException("Missing injection point annotation (@Before, @After, @At, @Overwrite or @InvokeRedirect)");
@@ -82,36 +82,25 @@ public class InjectionPointResolver {
     }
 
     private void insertAfter(InsnList toInsert) {
-        AbstractInsnNode lastReturn = null;
-        for (AbstractInsnNode insn = targetMethod.instructions.getLast();
-             insn != null; insn = insn.getPrevious()) {
-            int opcode = insn.getOpcode();
-            if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN) {
-                lastReturn = insn;
-                break;
-            }
-        }
-
-        if (lastReturn != null) {
-            targetMethod.instructions.insertBefore(lastReturn, toInsert);
-        } else {
+        List<AbstractInsnNode> returns = resolveReturnAnchors();
+        if (returns.isEmpty()) {
             targetMethod.instructions.add(toInsert);
+        } else {
+            targetMethod.instructions.insertBefore(returns.get(returns.size() - 1), toInsert);
         }
     }
 
-    private void insertAtLine(int line, InsnList toInsert) {
-        AbstractInsnNode target = null;
-        for (AbstractInsnNode insn = targetMethod.instructions.getFirst();
-             insn != null; insn = insn.getNext()) {
-            if (insn instanceof LineNumberNode && ((LineNumberNode) insn).line == line) {
-                target = insn;
-                break;
-            }
-        }
+    /**
+     * All return instructions of the target method (exits), in instruction order.
+     *
+     * <p>Required by {@code @After}, which has to run on every exit path including early returns.</p>
+     */
+    public List<AbstractInsnNode> resolveReturnAnchors() {
+        return AnchorFinder.returns(targetMethod);
+    }
 
-        if (target == null) {
-            throw new RuntimeException("Line " + line + " not found in method " + targetMethod.name);
-        }
+    private void insertAtLine(int line, InsnList toInsert) {
+        AbstractInsnNode target = AnchorFinder.findLineAnchor(targetMethod, line);
 
         if (at.shiftAfter()) {
             targetMethod.instructions.insert(target, toInsert);
@@ -121,7 +110,7 @@ public class InjectionPointResolver {
     }
 
     private void insertAtOpcode(InsnList toInsert) {
-        AbstractInsnNode anchor = findAnchorByAt(targetMethod, at);
+        AbstractInsnNode anchor = AnchorFinder.findAnchorByAt(targetMethod, at);
         if (at.shiftAfter()) {
             targetMethod.instructions.insert(anchor, toInsert);
         } else {
@@ -176,7 +165,7 @@ public class InjectionPointResolver {
             }
         };
 
-        AbstractInsnNode anchor = findAnchorByAt(targetMethod, redirectAt);
+        AbstractInsnNode anchor = AnchorFinder.findAnchorByAt(targetMethod, redirectAt);
         if (!(anchor instanceof MethodInsnNode)) {
             throw new IllegalStateException(
                     "@InvokeRedirect matched a non-method instruction: " + anchor.getClass().getSimpleName());
@@ -232,7 +221,7 @@ public class InjectionPointResolver {
             }
         };
 
-        AbstractInsnNode anchor = findAnchorByAt(targetMethod, redirectAt);
+        AbstractInsnNode anchor = AnchorFinder.findAnchorByAt(targetMethod, redirectAt);
         if (!(anchor instanceof MethodInsnNode)) {
             throw new IllegalStateException(
                     "@InvokeRedirect matched a non-method instruction: " + anchor.getClass().getSimpleName());
@@ -243,139 +232,6 @@ public class InjectionPointResolver {
     public void replaceInvokeRedirectAnchor(MethodInsnNode anchor, InsnList generated) {
         targetMethod.instructions.insertBefore(anchor, generated);
         targetMethod.instructions.remove(anchor);
-    }
-
-    private static AbstractInsnNode findAnchorByAt(MethodNode mn, At at) {
-        int targetLine = at.line();
-        if (targetLine >= 0) {
-            if (at.debug()) {
-                System.out.println("[JNIIL-DEBUG] Looking for line number: " + targetLine);
-            }
-            return getAbstractInsnNode(mn, targetLine);
-        }
-
-        int targetOpcode = at.opcode();
-        String targetId = at.identifier();
-        int targetOrdinal = at.ordinal();
-        boolean debug = at.debug();
-
-        if (targetOpcode == 114514 || targetOpcode <= 0) {
-            throw new IllegalArgumentException(String.format(
-                    "Illegal @At configuration in method %s: Opcode %d is invalid! " +
-                            "You must specify a valid opcode to locate an anchor.",
-                    mn.name, targetOpcode
-            ));
-        }
-
-        String targetOpcodeName = targetOpcode < Printer.OPCODES.length
-                ? Printer.OPCODES[targetOpcode]
-                : "UNKNOWN_OP_" + targetOpcode;
-
-        if (debug) {
-            System.out.println("[JNIIL-DEBUG] Scanning method: " + mn.name + mn.desc);
-            System.out.println("[JNIIL-DEBUG] Target: Opcode=" + targetOpcodeName + "(" + targetOpcode + "), ID=" + targetId + ", Ordinal=" + targetOrdinal);
-        }
-
-        List<AbstractInsnNode> candidates = new ArrayList<>();
-        AbstractInsnNode[] allInsns = mn.instructions.toArray();
-
-        for (int i = 0; i < allInsns.length; i++) {
-            AbstractInsnNode insn = allInsns[i];
-
-            if (insn.getOpcode() == targetOpcode) {
-                boolean idMatch = (targetId == null || targetId.isEmpty() || checkIdentifierSafe(insn, targetId));
-
-                if (debug)
-                    System.out.println("[JNIIL-DEBUG] Found potential match at index " + i + " (ID Match: " + idMatch + ")");
-
-                if (idMatch) {
-                    candidates.add(insn);
-                }
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            throw new RuntimeException(String.format(
-                    "Injection error: No occurrences of opcode %s(%d) '%s' found in method %s.",
-                    targetOpcodeName, targetOpcode, targetId, mn.name
-            ));
-        }
-
-        try {
-            return candidates.get(targetOrdinal - 1);
-        } catch (IndexOutOfBoundsException e) {
-            throw new IndexOutOfBoundsException(String.format(
-                    "Injection error: @At(opcode=%s, ordinal=%d) failed in method %s. Only %d occurrence(s) found.",
-                    targetOpcodeName, targetOrdinal, mn.name, candidates.size()
-            ));
-        }
-    }
-
-    private static AbstractInsnNode getAbstractInsnNode(MethodNode mn, int targetLine) {
-        AbstractInsnNode target = null;
-        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            if (insn instanceof LineNumberNode) {
-                LineNumberNode ln = (LineNumberNode) insn;
-                if (ln.line == targetLine) {
-                    target = insn;
-                    break;
-                }
-            }
-        }
-
-        if (target == null) {
-            throw new RuntimeException(String.format(
-                    "Injection error: Line %d not found in method %s.",
-                    targetLine, mn.name
-            ));
-        }
-        return target;
-    }
-
-    private static boolean checkIdentifierSafe(AbstractInsnNode insn, String id) {
-        if (id == null || id.isEmpty()) return true;
-
-        String normalizedId = id.replace('/', '.').replace(" ", "");
-
-        if (insn instanceof FieldInsnNode) {
-            FieldInsnNode f = (FieldInsnNode) insn;
-            String ownerDotted = f.owner.replace('/', '.');
-            String fullName = ownerDotted + "." + f.name;
-            return normalizedId.equals(f.name) || normalizedId.equals(fullName) || normalizedId.equals(ownerDotted);
-        }
-
-        if (insn instanceof MethodInsnNode) {
-            MethodInsnNode m = (MethodInsnNode) insn;
-            String ownerDotted = m.owner.replace('/', '.');
-            String fullName = ownerDotted + "." + m.name;
-            String fullNameWithDesc = fullName + m.desc;
-            String nameWithDesc = m.name + m.desc;
-
-            return normalizedId.equals(m.name)
-                    || normalizedId.equals(fullName)
-                    || normalizedId.equals(ownerDotted)
-                    || normalizedId.equals(fullNameWithDesc)
-                    || normalizedId.equals(nameWithDesc);
-        }
-
-        if (insn instanceof TypeInsnNode) {
-            String typeDotted = ((TypeInsnNode) insn).desc.replace('/', '.');
-            return typeDotted.equals(normalizedId) || typeDotted.endsWith("." + normalizedId);
-        }
-
-        if (insn instanceof LdcInsnNode) {
-            Object cst = ((LdcInsnNode) insn).cst;
-            if (cst instanceof String) {
-                return ((String) cst).replace('/', '.').contains(normalizedId);
-            }
-            return cst != null && cst.toString().equals(id);
-        }
-
-        if (insn instanceof VarInsnNode) {
-            return id.equals(String.valueOf(((VarInsnNode) insn).var));
-        }
-
-        return false;
     }
 
     public enum InjectionType {

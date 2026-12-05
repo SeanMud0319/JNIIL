@@ -32,25 +32,22 @@ flowchart TD
     LoadAgent --> GotInst[Instrumentation Instance<br/>Acquired]
     NativeGet --> GotInst
     
-    GotInst --> CheckLoad{JNIIL already<br/>in Bootstrap?}
-    CheckLoad -->|Yes| Done
-    CheckLoad -->|No| DefineCore[Unsafe.defineClass<br/>Define Core Classes to Bootstrap]
-    
-    DefineCore --> DefineDetail["Define Classes:<br/>• JNIIL<br/>• JNIIL$InjectionOutputConfig<br/>• MethodInfo<br/>• InsnContext"]
-    
-    DefineDetail --> LocateJar[Locate JNIIL JAR]
+    GotInst --> LocateJar[Locate JNIIL JAR]
     LocateJar --> LocateDetail["Search Order:<br/>1. CodeSource of JNIILBootstrap.class<br/>2. .m2/repository<br/>3. Gradle cache"]
     
     LocateDetail --> FilterJar[Filter JAR Contents]
-    FilterJar --> FilterDetail["Keep:<br/>• functional.internal.*<br/>• annotations.*<br/>• interfaces.*<br/>• top.nontage.relocated.*<br/>• javassist.*<br/>• org.objectweb.*<br/><br/>Remove:<br/>• accessor.*<br/>• injector.* (non-functional)<br/>• agent.*<br/>• utils.*<br/>• verify.*"]
+    FilterJar --> FilterDetail["Keep:<br/>• JNIIL, JNIIL$InjectionOutputConfig<br/>• functional.MethodInfo, functional.InvokeRedirectInfo<br/>• insn.InsnContext<br/>• functional.internal.*<br/>• annotations.*<br/>• interfaces.*<br/>• monitor.*<br/>• injector.cache.*<br/>• exception.*<br/>• utils.UnsafeUtil / InjectionUtil / AccessorUtil / DebugUtil<br/>• verify.BytecodeVerifier<br/>• top.nontage.relocated.*<br/><br/>Remove:<br/>• accessor.*<br/>• injector.* (everything else)<br/>• agent.*"]
     
     FilterDetail --> AppendBootstrap[instrumentation.appendToBootstrapClassLoaderSearch<br/>Append Filtered JAR]
     
-    AppendBootstrap --> HandleUnsafe{JDK23+<br/>&& hiddenWarning?}
+    AppendBootstrap --> HandleUnsafe{JDK23+<br/>&& (hiddenWarning || forceEnableUnsafe)?}
     HandleUnsafe -->|Yes| PatchUnsafe[UnsafeTransformer<br/>Modify Unsafe class<br/>Bypass memory access restrictions]
-    HandleUnsafe -->|No| SetInst
+    HandleUnsafe -->|No| DefineCore
     
-    PatchUnsafe --> SetInst["Set Instrumentation<br/>JNIIL.setInstrumentation()"]
+    PatchUnsafe --> DefineCore[Unsafe.defineClass<br/>Define Core Classes to Bootstrap]
+    DefineCore --> DefineDetail["Define Classes:<br/>• JNIIL<br/>• JNIIL$InjectionOutputConfig<br/>• MethodInfo<br/>• InsnContext<br/>• InvokeRedirectInfo"]
+    
+    DefineDetail --> SetInst["Set Instrumentation<br/>JNIIL.setInstrumentation()"]
     
     SetInst --> Verify["Verify & Initialize<br/>JNIILPokaYoke.verifyAndInitialize()"]
     Verify --> CheckUnsafe{Failed &&<br/>JDK23+?}
@@ -174,26 +171,37 @@ flowchart LR
 
 ## What's in Each ClassLoader
 
+The single source of truth is `BootstrapJarBuilder.shouldKeepClass(...)` (which classes enter the
+filtered bootstrap jar) plus the explicit `Unsafe.defineClass(...)` list in `JNIILBootstrap`.
+
 ### Bootstrap ClassLoader
 
 - JDK core classes (`java.*`, `javax.*`, `sun.*`)
-- `top.nontage.jniil.JNIIL` (via Unsafe)
-- `top.nontage.jniil.JNIIL$InjectionOutputConfig` (via Unsafe)
-- `top.nontage.jniil.injector.functional.internal.*`
-- `top.nontage.jniil.annotations.*`
-- `top.nontage.jniil.interfaces.*`
-- `top.nontage.jniil.monitor.*`
-- `top.nontage.relocated.*` (relocated ASM)
-- `javassist.*`
-- `org.objectweb.*` (original ASM)
+- Defined explicitly via `Unsafe.defineClass`:
+  - `top.nontage.jniil.JNIIL`
+  - `top.nontage.jniil.JNIIL$InjectionOutputConfig`
+  - `top.nontage.jniil.injector.functional.MethodInfo`
+  - `top.nontage.jniil.injector.functional.InvokeRedirectInfo`
+  - `top.nontage.jniil.injector.insn.InsnContext`
+- From the filtered jar:
+  - `top.nontage.jniil.injector.functional.internal.*`
+  - `top.nontage.jniil.annotations.*`
+  - `top.nontage.jniil.interfaces.*`
+  - `top.nontage.jniil.monitor.*` (monitor has to reach bootstrap-loaded classes)
+  - `top.nontage.jniil.injector.cache.*` (shared bytecode cache used by monitor)
+  - `top.nontage.jniil.exception.*`
+  - `top.nontage.jniil.utils.UnsafeUtil`, `InjectionUtil`, `AccessorUtil`, `DebugUtil`
+  - `top.nontage.jniil.verify.BytecodeVerifier`
+  - `top.nontage.relocated.*` (relocated ASM/Javassist in the published jar)
+
+> Note: the `utils`/`verify`/`exception`/`injector.cache` entries are transitive dependencies of
+> `monitor` and of the injected `ClassLoader` hook, so they must live in bootstrap as well.
 
 ### Default / App ClassLoader
 
 - `top.nontage.jniil.accessor.*`
-- `top.nontage.jniil.injector.*` (non-functional parts)
+- `top.nontage.jniil.injector.*` (everything except the classes listed above)
 - `top.nontage.jniil.agent.*`
-- `top.nontage.jniil.utils.*`
-- `top.nontage.jniil.verify.*`
 - Application code and dependencies
 
 ### Module ClassLoaders (A, B, ...)
@@ -206,17 +214,26 @@ flowchart LR
 
 ## Key Design Decisions
 
-### Why `Unsafe.defineClass()` before `appendToBootstrapClassLoaderSearch()`?
+### Why is the filtered JAR appended **before** the core classes are defined?
 
-`appendToBootstrapClassLoaderSearch()` only affects **future** class loading. If JNIIL was already loaded by a child ClassLoader, it won't be reloaded into Bootstrap. `Unsafe.defineClass()` forces JNIIL into Bootstrap first, ensuring the shared instance exists.
+`appendToBootstrapClassLoaderSearch()` only affects **future** class loading: the bootstrap loader can
+only find the JNIIL classes once the jar is on its search path. After that, `Unsafe.defineClass()` is
+used for the handful of core classes so that a copy loaded earlier by a child ClassLoader cannot win.
 
 ### Why `inject(Object)` instead of `inject(Injectable)`?
 
 If parameter is `Injectable`, method signature resolution requires loading the `Injectable` interface. In Bootstrap environment, `Injectable` may not be in Bootstrap's search path → `NoClassDefFoundError`. Using `Object` defers type checking until method body executes.
 
-### Why doesn't `InjectionUtil` cache `Instrumentation` in a static field?
+### Should `Instrumentation` be cached in a static field?
 
-Static fields bind at class initialization time, triggering premature class loading. This risks JNIIL being loaded by a child ClassLoader. Instead, each method call fetches `Instrumentation` from `JNIIL.getInstrumentation()` at runtime.
+`InjectionUtil` deliberately fetches it per call: a static field would bind during class
+initialization and could trigger premature class loading, which risks JNIIL being loaded by a child
+ClassLoader.
+
+Some internal classes do keep `protected static final Instrumentation inst = JNIIL.getInstrumentation()`
+for convenience. That is only safe because they are never touched before `install()`; loading them
+earlier fails permanently with `NoClassDefFoundError`. Prefer the `JNIIL.getInstrumentation()` call at
+the point of use when adding new classes.
 
 ---
 

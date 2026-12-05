@@ -4,7 +4,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import top.nontage.jniil.agent.JNIILBootstrap;
+import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 import top.nontage.jniil.injector.functional.FunctionalInjector;
 import top.nontage.jniil.test.injector.functional.FunctionalAtHooks;
 import top.nontage.jniil.test.injector.functional.FunctionalCancelHooks;
@@ -14,9 +16,19 @@ import top.nontage.jniil.test.target.FunctionalTarget;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * FunctionalInjector test suite.
+ *
+ * <p>Every test starts from a clean bytecode cache, so an injection builds on the original class rather
+ * than on the previous test's instrumentation. Without that, hooks silently stack up across tests and a
+ * {@code contains(...)} assertion can never notice.</p>
+ */
 @DisplayName("FunctionalInjector Test Suite")
+@Timeout(60)
 class FunctionalInjectorTest {
 
     private final PrintStream originalOut = System.out;
@@ -25,6 +37,7 @@ class FunctionalInjectorTest {
     @BeforeEach
     void setUp() {
         JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);
+        InjectionCacheProxy.clear();
         outputStream = new ByteArrayOutputStream();
         System.setOut(new PrintStream(outputStream));
     }
@@ -32,52 +45,60 @@ class FunctionalInjectorTest {
     @AfterEach
     void tearDown() {
         System.setOut(originalOut);
+        InjectionCacheProxy.clear();
+    }
+
+    private static int count(String haystack, String needle) {
+        int count = 0;
+        int index = haystack.indexOf(needle);
+        while (index >= 0) {
+            count++;
+            index = haystack.indexOf(needle, index + needle.length());
+        }
+        return count;
     }
 
     @Test
     @DisplayName("Test 1: @Before hook - login() entry")
     void testBeforeHook() throws Exception {
-        FunctionalInjector injector = new FunctionalInjector();
-        injector.inject(new FunctionalLifecycleHooks());
+        new FunctionalInjector().inject(new FunctionalLifecycleHooks());
 
-        FunctionalTarget target = new FunctionalTarget("TestUser");
-        target.login("secret123");
+        new FunctionalTarget("TestUser").login("secret123");
 
         String output = outputStream.toString();
-
-        assertTrue(output.contains("[JNIIL-Hook] @Before Login invoked. Password attempted: secret123"));
+        assertEquals(1, count(output, "[JNIIL-Hook] @Before Login invoked"),
+                "the @Before hook must run exactly once per call, output was:\n" + output);
+        assertTrue(output.contains("Password attempted: secret123"));
     }
 
     @Test
-    @DisplayName("Test 2: @After hook - login() exit")
+    @DisplayName("Test 2: @After hook runs on every exit path")
     void testAfterHook() throws Exception {
-        FunctionalInjector injector = new FunctionalInjector();
-        injector.inject(new FunctionalLifecycleHooks());
-
+        new FunctionalInjector().inject(new FunctionalLifecycleHooks());
         FunctionalTarget target = new FunctionalTarget("TestUser");
-        target.login("wrong1");
-        target.login("wrong2");
-        target.login("wrong3");
-        target.login("wrong4");
+
+        target.login("secret123");   // success path
+        target.login("wrong1");      // failure path
+        target.login("wrong2");      // failure path
+        target.login("wrong3");      // failure path (locks the account)
+        target.login("wrong4");      // already locked path
 
         String output = outputStream.toString();
-
-        assertTrue(output.contains("[JNIIL-Hook] @After Login invoked. Cancelled status: false"));
+        assertEquals(5, count(output, "[JNIIL-Hook] @After Login invoked"),
+                "@After must run on all five exits, output was:\n" + output);
     }
 
     @Test
-    @DisplayName("Test 3: @At(line) with @Capture - login() line 24")
+    @DisplayName("Test 3: @At(line) with @Capture - login()")
     void testAtLineHook() throws Exception {
-        FunctionalInjector injector = new FunctionalInjector();
-        injector.inject(new FunctionalAtHooks());
+        new FunctionalInjector().inject(new FunctionalAtHooks());
 
-        FunctionalTarget target = new FunctionalTarget("TestUser");
-        target.login("secret123");
+        new FunctionalTarget("TestUser").login("secret123");
 
         String output = outputStream.toString();
-
         assertAll(
-                () -> assertTrue(output.contains("[JNIIL-Hook] @At Line 24 + Capture Hit!")),
+                () -> assertEquals(1, count(output, "[JNIIL-Hook] @At Line 24 + Capture Hit!"),
+                        "line hook must run once, output was:\n" + output),
                 () -> assertTrue(output.contains("Captured 'currentAttempt': 1")),
                 () -> assertTrue(output.contains("Captured 'passwordMatches': true"))
         );
@@ -86,79 +107,64 @@ class FunctionalInjectorTest {
     @Test
     @DisplayName("Test 4: @At(opcode) with slot-based @Capture - processTransaction()")
     void testAtOpcodeHook() throws Exception {
-        FunctionalInjector injector = new FunctionalInjector();
-        injector.inject(new FunctionalAtHooks());
+        new FunctionalInjector().inject(new FunctionalAtHooks());
 
-        FunctionalTarget target = new FunctionalTarget("TestUser");
-        target.processTransaction("100");
+        new FunctionalTarget("TestUser").processTransaction("100");
 
         String output = outputStream.toString();
-
-        assertTrue(output.contains("[JNIIL-Hook] @At Opcode Triggered! Input string was: 100"));
+        assertTrue(output.contains("[JNIIL-Hook] @At Opcode Triggered! Input string was: 100"),
+                "opcode hook output missing, got:\n" + output);
     }
 
     @Test
     @DisplayName("Test 5: Parameter sanitization - processTransaction()")
     void testParameterSanitization() throws Exception {
-        FunctionalInjector injector = new FunctionalInjector();
-        injector.inject(new FunctionalLifecycleHooks());
+        new FunctionalInjector().inject(new FunctionalLifecycleHooks());
 
-        FunctionalTarget target = new FunctionalTarget("TestUser");
-        target.processTransaction("INVALID_CRASH_TEST");
+        new FunctionalTarget("TestUser").processTransaction("INVALID_CRASH_TEST");
 
         String output = outputStream.toString();
-
         assertAll(
                 () -> assertTrue(output.contains("[JNIIL-Hook] Sanitize Hook: Overwriting argument to '500'")),
-                () -> assertTrue(output.contains("[Target] Processing transaction amount: 500"))
+                () -> assertTrue(output.contains("[Target] Processing transaction amount: 500")),
+                () -> assertTrue(output.contains("Transaction completed successfully"),
+                        "the sanitized call must finish normally, got:\n" + output)
         );
     }
 
     @Test
     @DisplayName("Test 6: Flow cancellation - getLoginAttempts()")
     void testCancelExecution() throws Exception {
-        FunctionalInjector injector = new FunctionalInjector();
-        injector.inject(new FunctionalCancelHooks());
+        new FunctionalInjector().inject(new FunctionalCancelHooks());
 
-        FunctionalTarget target = new FunctionalTarget("TestUser");
-        int attempts = target.getLoginAttempts();
+        int attempts = new FunctionalTarget("TestUser").getLoginAttempts();
 
         String output = outputStream.toString();
-
         assertAll(
                 () -> assertTrue(output.contains("[JNIIL-Hook] getLoginAttempts intercepted. Forcing cancellation flag.")),
-                () -> assertEquals(1, attempts)
+                () -> assertEquals(1, attempts, "the cancelled method must return the overridden value")
         );
     }
 
     @Test
     @DisplayName("Test 7: All hooks together (integration test)")
     void testAllHooksTogether() throws Exception {
-        FunctionalInjector injector = new FunctionalInjector();
-        injector.inject(
+        new FunctionalInjector().inject(
                 new FunctionalLifecycleHooks(),
                 new FunctionalAtHooks(),
                 new FunctionalCancelHooks()
         );
 
         FunctionalTarget target = new FunctionalTarget("Nontage");
-
-        System.out.println("\n--- [Triggering Login Test Sequence] ---");
         target.login("secret123");
-
-        System.out.println("\n--- [Triggering Normal Transaction] ---");
         target.processTransaction("100");
-        System.out.println("\n--- [Triggering Sanitization] ---");
         target.processTransaction("INVALID_CRASH_TEST");
-
-        System.out.println("\n--- [Triggering Cancellation] ---");
         int attempts = target.getLoginAttempts();
-        System.out.println("[Example] Method getLoginAttempts returned value: " + attempts);
 
         String output = outputStream.toString();
-
         assertAll(
                 () -> assertTrue(output.contains("[JNIIL-Hook] @Before Login invoked")),
+                () -> assertTrue(output.contains("[JNIIL-Hook] @After Login invoked")),
                 () -> assertTrue(output.contains("[JNIIL-Hook] @At Line 24 + Capture Hit!")),
                 () -> assertTrue(output.contains("[JNIIL-Hook] @At Opcode Triggered! Input string was: 100")),
                 () -> assertTrue(output.contains("[JNIIL-Hook] Sanitize Hook: Overwriting argument to '500'")),

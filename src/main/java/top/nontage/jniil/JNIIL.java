@@ -3,17 +3,24 @@ package top.nontage.jniil;
 import java.io.File;
 import java.lang.instrument.Instrumentation;
 
+/**
+ * Global configuration and state of the framework.
+ *
+ * <p>Everything here is <b>JVM-wide</b>: the toggles apply to every injector and every class, there is
+ * no per-injection setting. They are volatile because injections may run on other threads while the
+ * application flips a switch.</p>
+ */
 public class JNIIL {
 
-    private static Instrumentation instrumentation;
+    private static volatile Instrumentation instrumentation;
     private static final InjectionOutputConfig classOutput = new InjectionOutputConfig();
     private static final InjectionOutputConfig methodOutput = new InjectionOutputConfig();
 
-    private static boolean storeRevertByteCode = false;
-    private static boolean bytecodeVerifyWarning = true;
-    private static boolean jvmVerifyToggle = false;
-    private static boolean asmVerifyToggle = true;
-    private static boolean functionalVerifyToggle = true;
+    private static volatile boolean storeRevertByteCode = false;
+    private static volatile boolean bytecodeVerifyWarning = true;
+    private static volatile boolean jvmVerifyToggle = false;
+    private static volatile boolean asmVerifyToggle = true;
+    private static volatile boolean functionalVerifyToggle = true;
 
     public static void setInstrumentation(Instrumentation inst) {
         instrumentation = inst;
@@ -93,7 +100,7 @@ public class JNIIL {
     }
 
     public static void setFunctionalVerifyToggle(boolean flag) {
-        functionalVerifyToggle = false;
+        functionalVerifyToggle = flag;
     }
 
     public static boolean isFunctionalVerifyToggle() {

@@ -9,6 +9,7 @@ import top.nontage.jniil.annotations.At;
 import top.nontage.jniil.exception.InjectionException;
 import top.nontage.jniil.injector.base.AbstractMethodInjector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
+import top.nontage.jniil.injector.functional.internal.AnchorFinder;
 import top.nontage.jniil.interfaces.InsnInjectable;
 import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.verify.BytecodeVerifier;
@@ -23,26 +24,59 @@ public class InstructionInjector extends AbstractMethodInjector {
     private final Function<ClassReader, ClassWriter> writerFactory;
 
     public InstructionInjector() {
-        this.writerFactory = cr -> new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES);
+        // COMPUTE_FRAMES asks ASM to resolve type hierarchies. Its default implementation only sees
+        // classes visible to the ASM classloader, which fails for plugin/module targets, so fall back
+        // to the target's own classloader (see FrameWriter below).
+        this.writerFactory = FrameWriter::new;
     }
 
     public InstructionInjector(Function<ClassReader, ClassWriter> writerFactory) {
         this.writerFactory = writerFactory;
     }
 
-    // You can see there's many things similar to FunctionalInjector, but in runtime, there are in different classloader so we can't direct access their member
-    private static class CachedClass {
-        final ClassNode node;
-        final byte[] bytecode;
-        final ClassReader reader;
+    /**
+     * {@link ClassWriter} that resolves common super classes through the classloader of the class being
+     * transformed instead of only through ASM's own loader.
+     */
+    private static final class FrameWriter extends ClassWriter {
+        FrameWriter(ClassReader reader) {
+            super(reader, ClassWriter.COMPUTE_FRAMES);
+        }
 
-        CachedClass(ClassNode node, byte[] bytecode, ClassReader reader) {
-            this.node = node;
-            this.bytecode = bytecode;
-            this.reader = reader;
+        @Override
+        protected String getCommonSuperClass(String type1, String type2) {
+            try {
+                return super.getCommonSuperClass(type1, type2);
+            } catch (Throwable ignored) {
+                // fall through to the loader-aware resolution below
+            }
+            try {
+                Class<?> c1 = load(type1);
+                Class<?> c2 = load(type2);
+                if (c1.isAssignableFrom(c2)) return c1.getName().replace('.', '/');
+                if (c2.isAssignableFrom(c1)) return c2.getName().replace('.', '/');
+                Class<?> parent = c1.getSuperclass();
+                while (parent != null && !parent.isAssignableFrom(c2)) {
+                    parent = parent.getSuperclass();
+                }
+                return parent == null ? "java/lang/Object" : parent.getName().replace('.', '/');
+            } catch (Throwable ignored) {
+                // Object is always a valid (if conservative) answer.
+                return "java/lang/Object";
+            }
+        }
+
+        private Class<?> load(String internalName) throws ClassNotFoundException {
+            String name = internalName.replace('/', '.');
+            try {
+                return Class.forName(name, false, ClassLoader.getSystemClassLoader());
+            } catch (ClassNotFoundException e) {
+                return Class.forName(name, false, Thread.currentThread().getContextClassLoader());
+            }
         }
     }
 
+    // You can see there's many things similar to FunctionalInjector, but in runtime, there are in different classloader so we can't direct access their member
     @Override
     public void inject(Object... injectable) throws Exception {
         for (Object i : injectable) this.inject(i);
@@ -63,10 +97,10 @@ public class InstructionInjector extends AbstractMethodInjector {
         }
 
         TargetInfo info = extractTargetInfo(insnInjectable, applyMethod);
-        ClassLoader loader = getTargetLoader(info).unwarp();
+        ClassLoader loader = getTargetLoader(info).unwrap();
         Class<?> targetClass = Class.forName(info.typeName, true, loader);
 
-        InstructionInjector.CachedClass cached = getCachedClass(info.typeName, targetClass);
+        CachedClass cached = getCachedClass(info.typeName, targetClass);
         ClassNode cn = cached.node;
         ClassReader cr = cached.reader;
         byte[] baseBytecode = cached.bytecode;
@@ -136,166 +170,12 @@ public class InstructionInjector extends AbstractMethodInjector {
 
         apply(targetClass, finalBytecode, baseBytecode);
         injectedClasses.add(info.typeName);
-        InjectionCacheProxy.put(info.typeName, finalBytecode);
-        InjectionCacheProxy.put(info.typeName, cn);
+        InjectionCacheProxy.put(targetClass, finalBytecode);
+        InjectionCacheProxy.put(targetClass, cn);
 
-    }
-
-    private InstructionInjector.CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
-        ClassNode cachedNode = InjectionCacheProxy.getNode(typeName);
-        byte[] cachedBytecode = InjectionCacheProxy.contains(typeName) ? InjectionCacheProxy.get(targetClass) : null;
-
-        if (cachedNode == null && cachedBytecode != null) {
-            ClassReader cr = new ClassReader(cachedBytecode);
-            ClassNode cn = new ClassNode();
-            cr.accept(cn, ClassReader.EXPAND_FRAMES);
-            InjectionCacheProxy.put(typeName, cn);
-            return new InstructionInjector.CachedClass(cn, cachedBytecode, cr);
-        }
-
-        if (cachedNode != null && cachedBytecode != null) {
-            ClassReader reader = new ClassReader(cachedBytecode);
-            return new InstructionInjector.CachedClass(cachedNode, cachedBytecode, reader);
-        }
-
-        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
-        ClassReader cr = new ClassReader(originalBytecode);
-        ClassNode cn = new ClassNode();
-        cr.accept(cn, ClassReader.EXPAND_FRAMES);
-
-        return new InstructionInjector.CachedClass(cn, originalBytecode, cr);
     }
 
     public static AbstractInsnNode findAnchorByAt(MethodNode mn, At at) {
-        int targetLine = at.line();
-        if (targetLine >= 0) {
-            if (at.debug()) {
-                System.out.println("[JNIIL-DEBUG] Looking for line number: " + targetLine);
-            }
-            return getAbstractInsnNode(mn, targetLine);
-        }
-
-        int targetOpcode = at.opcode();
-        String targetId = at.identifier();
-        int targetOrdinal = at.ordinal();
-        boolean debug = at.debug();
-
-        if (targetOpcode == 114514 || targetOpcode <= 0) {
-            throw new IllegalArgumentException(String.format(
-                    "Illegal @At configuration in method %s: Opcode %d is invalid! " +
-                            "You must specify a valid opcode to locate an anchor.",
-                    mn.name, targetOpcode
-            ));
-        }
-
-        String targetOpcodeName = targetOpcode < Printer.OPCODES.length
-                ? Printer.OPCODES[targetOpcode]
-                : "UNKNOWN_OP_" + targetOpcode;
-
-        if (debug) {
-            System.out.println("[JNIIL-DEBUG] Scanning method: " + mn.name + mn.desc);
-            System.out.println("[JNIIL-DEBUG] Target: Opcode=" + targetOpcodeName + "(" + targetOpcode + "), ID=" + targetId + ", Ordinal=" + targetOrdinal);
-        }
-
-        List<AbstractInsnNode> candidates = new ArrayList<>();
-        AbstractInsnNode[] allInsns = mn.instructions.toArray();
-
-        for (int i = 0; i < allInsns.length; i++) {
-            AbstractInsnNode insn = allInsns[i];
-
-            if (insn.getOpcode() == targetOpcode) {
-                boolean idMatch = (targetId == null || targetId.isEmpty() || checkIdentifierSafe(insn, targetId));
-
-                if (debug)
-                    System.out.println("[JNIIL-DEBUG] Found potential match at index " + i + " (ID Match: " + idMatch + ")");
-
-                if (idMatch) {
-                    candidates.add(insn);
-                }
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            throw new RuntimeException(String.format(
-                    "Injection error: No occurrences of opcode %s(%d) '%s' found in method %s.",
-                    targetOpcodeName, targetOpcode, targetId, mn.name
-            ));
-        }
-
-        try {
-            return candidates.get(targetOrdinal - 1);
-        } catch (IndexOutOfBoundsException e) {
-            throw new IndexOutOfBoundsException(String.format(
-                    "Injection error: @At(opcode=%s, ordinal=%d) failed in method %s. Only %d occurrence(s) found.",
-                    targetOpcodeName, targetOrdinal, mn.name, candidates.size()
-            ));
-        }
-    }
-
-    private static AbstractInsnNode getAbstractInsnNode(MethodNode mn, int targetLine) {
-        AbstractInsnNode target = null;
-        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            if (insn instanceof LineNumberNode) {
-                LineNumberNode ln = (LineNumberNode) insn;
-                if (ln.line == targetLine) {
-                    target = insn;
-                    break;
-                }
-            }
-        }
-
-        if (target == null) {
-            throw new RuntimeException(String.format(
-                    "Injection error: Line %d not found in method %s.",
-                    targetLine, mn.name
-            ));
-        }
-        return target;
-    }
-
-    private static boolean checkIdentifierSafe(AbstractInsnNode insn, String id) {
-        if (id == null || id.isEmpty()) return true;
-
-        String normalizedId = id.replace('/', '.').replace(" ", "");
-
-        if (insn instanceof FieldInsnNode) {
-            FieldInsnNode f = (FieldInsnNode) insn;
-            String ownerDotted = f.owner.replace('/', '.');
-            String fullName = ownerDotted + "." + f.name;
-            return normalizedId.equals(f.name) || normalizedId.equals(fullName) || normalizedId.equals(ownerDotted);
-        }
-
-        if (insn instanceof MethodInsnNode) {
-            MethodInsnNode m = (MethodInsnNode) insn;
-            String ownerDotted = m.owner.replace('/', '.');
-            String fullName = ownerDotted + "." + m.name;
-            String fullNameWithDesc = fullName + m.desc;
-            String nameWithDesc = m.name + m.desc;
-
-            return normalizedId.equals(m.name)
-                    || normalizedId.equals(fullName)
-                    || normalizedId.equals(ownerDotted)
-                    || normalizedId.equals(fullNameWithDesc)
-                    || normalizedId.equals(nameWithDesc);
-        }
-
-        if (insn instanceof TypeInsnNode) {
-            String typeDotted = ((TypeInsnNode) insn).desc.replace('/', '.');
-            return typeDotted.equals(normalizedId) || typeDotted.endsWith("." + normalizedId);
-        }
-
-        if (insn instanceof LdcInsnNode) {
-            Object cst = ((LdcInsnNode) insn).cst;
-            if (cst instanceof String) {
-                return ((String) cst).replace('/', '.').contains(normalizedId);
-            }
-            return cst != null && cst.toString().equals(id);
-        }
-
-        if (insn instanceof VarInsnNode) {
-            return id.equals(String.valueOf(((VarInsnNode) insn).var));
-        }
-
-        return false;
+        return AnchorFinder.findAnchorByAt(mn, at);
     }
 }

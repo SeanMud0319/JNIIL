@@ -4,6 +4,7 @@ import javassist.*;
 import javassist.expr.ExprEditor;
 import javassist.expr.MethodCall;
 import org.objectweb.asm.*;
+import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.util.Printer;
 import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.annotations.*;
@@ -27,14 +28,79 @@ import java.lang.instrument.UnmodifiableClassException;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public abstract class AbstractMethodInjector {
 
     protected static final Instrumentation inst = JNIIL.getInstrumentation();
     protected static final Set<String> injectedClasses = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Guards the single replay transformer registration.
+     */
+    private static final AtomicBoolean replayTransformerRegistered = new AtomicBoolean(false);
+
+    /**
+     * Classes whose bytecode JNIIL itself produced. Only these are replayed when the JVM asks the
+     * transformers for class bytes again (see {@link #ensureReplayTransformer()}).
+     */
+    private static final Set<Class<?>> replayOwnedClasses = ConcurrentHashMap.newKeySet();
     protected static final Map<Class<?>, List<InjectionRecord>> injectionRecords = new ConcurrentHashMap<>();
 
+    /**
+     * Open jar class paths, shared per file so repeated injections do not leak file descriptors.
+     */
+    private static final Map<String, JarFileClassPath> jarClassPaths = new ConcurrentHashMap<>();
+
     public abstract void inject(Object... injectable) throws Exception;
+
+    /**
+     * A {@link ClassNode} plus the bytecode it was parsed from.
+     *
+     * <p>Shared by the ASM based injectors so the cache handling lives in exactly one place.</p>
+     */
+    protected static class CachedClass {
+        public final ClassNode node;
+        public final byte[] bytecode;
+        public final ClassReader reader;
+
+        protected CachedClass(ClassNode node, byte[] bytecode, ClassReader reader) {
+            this.node = node;
+            this.bytecode = bytecode;
+            this.reader = reader;
+        }
+    }
+
+    /**
+     * Returns the class the next injection has to build on: the bytecode JNIIL cached for it, or the
+     * class as it currently exists.
+     *
+     * @param typeName    binary name of the target class
+     * @param targetClass the loaded target class (cache key)
+     */
+    protected static CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
+        ClassNode cachedNode = InjectionCacheProxy.getNode(targetClass);
+        byte[] cachedBytecode = InjectionCacheProxy.contains(targetClass) ? InjectionCacheProxy.get(targetClass) : null;
+
+        if (cachedNode == null && cachedBytecode != null) {
+            ClassReader cr = new ClassReader(cachedBytecode);
+            ClassNode cn = new ClassNode();
+            cr.accept(cn, ClassReader.EXPAND_FRAMES);
+            InjectionCacheProxy.put(targetClass, cn);
+            return new CachedClass(cn, cachedBytecode, cr);
+        }
+
+        if (cachedNode != null && cachedBytecode != null) {
+            ClassReader reader = new ClassReader(cachedBytecode);
+            return new CachedClass(cachedNode, cachedBytecode, reader);
+        }
+
+        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
+        ClassReader cr = new ClassReader(originalBytecode);
+        ClassNode cn = new ClassNode();
+        cr.accept(cn, ClassReader.EXPAND_FRAMES);
+        return new CachedClass(cn, originalBytecode, cr);
+    }
 
     public static class TargetInfo {
         public String typeName;
@@ -115,7 +181,7 @@ public abstract class AbstractMethodInjector {
         }
 
         ClassPool pool = prepareClassPool();
-        ClassLoader loader = getTargetLoader(info).unwarp();
+        ClassLoader loader = getTargetLoader(info).unwrap();
 
         if (info.defaultLoader) {
             pool.insertClassPath(new LoaderClassPath(loader));
@@ -137,7 +203,7 @@ public abstract class AbstractMethodInjector {
 
         if (info.appendJarLoader != null) {
             for (String f : info.appendJarLoader) {
-                if (!f.isEmpty()) pool.insertClassPath(new JarFileClassPath(new File(f)));
+                if (!f.isEmpty()) pool.insertClassPath(jarClassPath(new File(f)));
             }
         }
 
@@ -149,7 +215,8 @@ public abstract class AbstractMethodInjector {
 
         Class<?> targetClass;
         try {
-            targetClass = Class.forName(info.typeName, true, loader);
+            // false: resolving a target must not run its static initializer before we instrument it.
+            targetClass = Class.forName(info.typeName, false, loader);
         } catch (ClassNotFoundException e) {
             throw new InjectionException("Target class not found: " + info.typeName, e);
         }
@@ -157,7 +224,7 @@ public abstract class AbstractMethodInjector {
         CtClass ctClass;
         byte[] lastBytecode;
         try {
-            if (InjectionCacheProxy.contains(info.typeName)) {
+            if (InjectionCacheProxy.contains(targetClass)) {
                 ctClass = pool.makeClass(new ByteArrayInputStream(InjectionCacheProxy.get(targetClass)));
                 lastBytecode = InjectionCacheProxy.get(targetClass);
             } else {
@@ -173,7 +240,7 @@ public abstract class AbstractMethodInjector {
         if (ctClass.isFrozen()) ctClass.defrost();
 
         if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-            byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(Class.forName(info.typeName), false);
+            byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
             if (modified != null && modified.length > 0) {
                 ctClass.defrost();
                 ctClass = pool.makeClass(new ByteArrayInputStream(modified));
@@ -258,11 +325,7 @@ public abstract class AbstractMethodInjector {
 
     protected CtMethod getCtMethod(CtClass ctClass, TargetInfo info) throws NotFoundException {
         if (info.methodParams.length == 0) {
-            CtMethod method = ctClass.getDeclaredMethod(info.methodName);
-            if (method == null) {
-                throw new NotFoundException("Method not found: " + info.methodName);
-            }
-            return method;
+            return findCtMethod(ctClass, info.methodName, new CtClass[0]);
         }
 
         CtClass[] paramTypes = Arrays.stream(info.methodParams)
@@ -275,11 +338,37 @@ public abstract class AbstractMethodInjector {
                 })
                 .toArray(CtClass[]::new);
 
-        CtMethod method = ctClass.getDeclaredMethod(info.methodName, paramTypes);
-        if (method == null) {
-            throw new NotFoundException("Method not found: " + info.methodName + " with given parameter types");
+        return findCtMethod(ctClass, info.methodName, paramTypes);
+    }
+
+    /**
+     * Looks the method up in the class and then in the public methods inherited from its super types,
+     * so inherited methods can be instrumented as well.
+     */
+    private CtMethod findCtMethod(CtClass ctClass, String name, CtClass[] paramTypes) throws NotFoundException {
+        try {
+            return ctClass.getDeclaredMethod(name, paramTypes);
+        } catch (NotFoundException ignored) {
+            // Not declared here; fall through to the inherited lookup below.
         }
-        return method;
+
+        StringBuilder expected = new StringBuilder("(");
+        for (CtClass paramType : paramTypes) {
+            expected.append(javassist.bytecode.Descriptor.of(paramType));
+        }
+        expected.append(')');
+
+        for (CtMethod candidate : ctClass.getMethods()) {
+            if (!candidate.getName().equals(name)) continue;
+            String descriptor = candidate.getSignature();
+            if (descriptor.substring(0, descriptor.indexOf(')') + 1).equals(expected.toString())) {
+                return candidate;
+            }
+        }
+
+        throw new InjectionException("Method not found: " + name + " with parameters "
+                + expected + " in " + ctClass.getName()
+                + ". Inherited non-public methods are not visible; use the declaring class as the target instead.");
     }
 
     protected void insertCode(CtMethod ctMethod, Method method, String src) throws Exception {
@@ -289,13 +378,14 @@ public abstract class AbstractMethodInjector {
         Overwrite overwrite = method.getAnnotation(Overwrite.class);
         ReplaceCall replaceCall = method.getAnnotation(ReplaceCall.class);
 
-        if (after != null) {
-            ctMethod.insertAfter(src);
+        // @Before wins over @After so both injectors agree on precedence.
+        if (before != null) {
+            ctMethod.insertBefore(src);
             return;
         }
 
-        if (before != null) {
-            ctMethod.insertBefore(src);
+        if (after != null) {
+            ctMethod.insertAfter(src);
             return;
         }
 
@@ -304,18 +394,27 @@ public abstract class AbstractMethodInjector {
                 throw new UnsupportedOperationException("Override attribute is not available in StandardMethodInjector.");
             }
 
-            if (at.line() >= 0) {
+            boolean hasLine = at.line() >= 0;
+            boolean hasOpcode = at.opcode() != At.UNSET_OPCODE;
+            if (hasLine && hasOpcode) {
+                throw new InjectionException(String.format(
+                        "@At on %s%s declares both line (%d) and opcode (%d). Pick exactly one injection point.",
+                        ctMethod.getDeclaringClass().getName(), "#" + ctMethod.getName(),
+                        at.line(), at.opcode()));
+            }
+            if (hasLine) {
                 ctMethod.insertAt(at.line(), src);
                 return;
             }
-            if (at.opcode() != 114514) {
+            if (hasOpcode) {
                 injectByGenericOpcode(ctMethod, at, src);
                 return;
             }
         }
 
         if (overwrite != null) {
-            if (!src.startsWith("{") && !src.endsWith("}")) {
+            String trimmed = src.trim();
+            if (!(trimmed.startsWith("{") && trimmed.endsWith("}"))) {
                 src = "{" + src + "}";
             }
             ctMethod.setBody(src);
@@ -359,7 +458,7 @@ public abstract class AbstractMethodInjector {
     private void injectByGenericOpcode(CtMethod ctMethod, At at, String src) throws Exception {
         boolean debug = at.debug();
         int targetOpcode = at.opcode();
-        if (targetOpcode == 114514 || targetOpcode <= 0) {
+        if (targetOpcode == At.UNSET_OPCODE || targetOpcode <= 0) {
             throw new InjectionException(String.format(
                     "Illegal @At configuration in method %s: Opcode %d is invalid",
                     ctMethod.getName(), targetOpcode
@@ -521,21 +620,75 @@ public abstract class AbstractMethodInjector {
     }
 
     protected void apply(Class<?> clazz, byte[] newBytecode, byte[] lastBytecode) throws UnmodifiableClassException {
-        ClassFileTransformer transformer = (loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
-            if (classBeingRedefined == clazz) {
-                if (JNIIL.isStoreRevertByteCode()) {
-                    List<InjectionRecord> history = injectionRecords.computeIfAbsent(clazz, k -> Collections.synchronizedList(new ArrayList<>()));
-                    int nextCount = history.size() + 1;
-                    InjectionRecord record = new InjectionRecord(clazz, lastBytecode, nextCount);
-                    history.add(record);
-                }
-                return newBytecode;
-            }
-            return null;
-        };
-        inst.addTransformer(transformer, true);
+        if (JNIIL.isStoreRevertByteCode()) {
+            List<InjectionRecord> history = injectionRecords.computeIfAbsent(clazz, k -> Collections.synchronizedList(new ArrayList<>()));
+            int nextCount = history.size() + 1;
+            InjectionRecord record = new InjectionRecord(clazz, lastBytecode, nextCount);
+            history.add(record);
+        }
+
+        ensureReplayTransformer();
+        // The replay transformer reads from this cache, so publish the new bytecode before retransforming.
+        replayOwnedClasses.add(clazz);
+        InjectionCacheProxy.put(clazz, newBytecode);
         inst.retransformClasses(clazz);
-        inst.removeTransformer(transformer);
+    }
+
+    /**
+     * Stops replaying JNIIL bytecode for a class (used when its injection is reverted).
+     *
+     * <p>After this call the class no longer participates in the replay transformer, so an external
+     * {@code retransformClasses()} will see the reverted bytes instead of re-applying the injection.</p>
+     */
+    public static void stopReplay(Class<?> clazz) {
+        replayOwnedClasses.remove(clazz);
+    }
+
+    /**
+     * Registers a single long-lived {@link ClassFileTransformer} that replays the latest bytecode
+     * JNIIL produced for every class it injected into.
+     *
+     * <p>{@code retransformClasses()} always starts from the <b>original</b> class bytes and then lets
+     * the retransform-capable transformers decide the final result. A transformer that is removed
+     * immediately after one injection therefore loses its work as soon as an unrelated library or
+     * agent retransforms the same class. Keeping exactly one transformer registered (instead of
+     * adding and removing a throwaway transformer per injection) makes JNIIL injections survive such
+     * external retransforms and stops leaking one transformer per call.</p>
+     *
+     * <p>The transformer is restricted to {@link #replayOwnedClasses}: classes injected by JNIIL
+     * itself. Anything else (for example {@code InvocationMonitor}, which computes its own bytecode
+     * from the current class bytes) is left untouched, because HotSpot also fires
+     * {@code ClassFileLoadHook} for {@code redefineClasses}, so replaying unrelated bytes there would
+     * silently undo another framework's redefinition.</p>
+     */
+    protected static void ensureReplayTransformer() {
+        if (!replayTransformerRegistered.compareAndSet(false, true)) return;
+        inst.addTransformer((loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
+            // classBeingRedefined == null means first load (not a retransform); nothing to replay.
+            if (classBeingRedefined == null) return null;
+            if (!replayOwnedClasses.contains(classBeingRedefined)) return null;
+            return InjectionCacheProxy.get(classBeingRedefined);
+        }, true);
+    }
+
+    /**
+     * Returns a shared {@link JarFileClassPath} per jar file.
+     *
+     * <p>Creating a new one per injection would leak one open jar file (and lock the jar on Windows)
+     * for every call.</p>
+     */
+    private static JarFileClassPath jarClassPath(File jar) throws Exception {
+        JarFileClassPath cached = jarClassPaths.get(jar.getAbsolutePath());
+        if (cached != null) return cached;
+
+        synchronized (jarClassPaths) {
+            cached = jarClassPaths.get(jar.getAbsolutePath());
+            if (cached == null) {
+                cached = new JarFileClassPath(jar);
+                jarClassPaths.put(jar.getAbsolutePath(), cached);
+            }
+            return cached;
+        }
     }
 
     protected TargetInfo extractTargetInfo(Injectable injectable, Method method) {
@@ -544,7 +697,7 @@ public abstract class AbstractMethodInjector {
         boolean isInsnInjectable = injectable instanceof InsnInjectable;
         if (hasMethodInfo) {
             InjectMethodInfo annotation = method.getAnnotation(InjectMethodInfo.class);
-            info.typeName = annotation.targetType() != Object.class ? annotation.targetType().getTypeName() : annotation.targetTypeInternalName();
+            info.typeName = annotation.targetType() != Object.class ? annotation.targetType().getName() : annotation.targetTypeInternalName();
             info.methodName = annotation.targetMethodName();
             info.methodParams = classArrayToName(annotation.targetMethodParamTypes(), annotation.targetMethodParams());
             info.appendClasses = annotation.appendClassLoader();
@@ -586,9 +739,19 @@ public abstract class AbstractMethodInjector {
     }
 
     public static Map<Class<?>, List<InjectionRecord>> getInjectionRecords() {
-        if (!JNIIL.isStoreRevertByteCode()) {
-            throw new UnsupportedOperationException("Store Revert not enabled, Use JNIIL.setStoreRevertByteCode(true) to enable.");
-        }
+        requireRevertStorage();
         return Collections.unmodifiableMap(injectionRecords);
+    }
+
+    /**
+     * Ensures bytecode history is being recorded.
+     *
+     * @throws UnsupportedOperationException if {@link JNIIL#setStoreRevertByteCode(boolean)} was not enabled
+     */
+    public static void requireRevertStorage() {
+        if (!JNIIL.isStoreRevertByteCode()) {
+            throw new UnsupportedOperationException(
+                    "Store Revert not enabled. Use JNIIL.setStoreRevertByteCode(true) to enable it.");
+        }
     }
 }

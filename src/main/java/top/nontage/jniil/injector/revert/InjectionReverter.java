@@ -1,6 +1,7 @@
 package top.nontage.jniil.injector.revert;
 
 import top.nontage.jniil.JNIIL;
+import top.nontage.jniil.injector.base.AbstractMethodInjector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 
 import java.lang.instrument.ClassFileTransformer;
@@ -39,9 +40,7 @@ public class InjectionReverter {
             throw new IllegalArgumentException("InjectionRecord cannot be null");
         }
 
-        if (!JNIIL.isStoreRevertByteCode()) {
-            throw new UnsupportedOperationException("Store Revert not enabled. Use JNIIL.setStoreRevertByteCode(true) to enable.");
-        }
+        AbstractMethodInjector.requireRevertStorage();
 
         Class<?> clazz = record.getType();
         byte[] bytes = record.getBytecode();
@@ -54,7 +53,7 @@ public class InjectionReverter {
             if (classBeingRedefined == clazz) {
                 // Restore cache to the reverted state
                 InjectionCacheProxy.put(clazz, bytes);
-                InjectionCacheProxy.removeNode(className == null ? clazz.getName() : className.replace('/', '.'));
+                InjectionCacheProxy.removeNode(clazz);
                 return bytes;
             }
             return null;
@@ -65,6 +64,8 @@ public class InjectionReverter {
             inst.retransformClasses(clazz);
         } finally {
             inst.removeTransformer(transformer);
+            // Stop the replay transformer from re-applying the reverted injection on the next retransform.
+            AbstractMethodInjector.stopReplay(clazz);
         }
     }
 }

@@ -25,6 +25,11 @@ public class InvokeRedirectInfo {
         return (T) receiver;
     }
 
+    /**
+     * @deprecated the original invocation is replaced, so the receiver is only informational.
+     * Changing it has no effect; use {@link #setReturnValue(Object)} to decide what the caller gets.
+     */
+    @Deprecated
     public void setReceiver(Object receiver) {
         this.receiver = receiver;
     }
@@ -34,6 +39,12 @@ public class InvokeRedirectInfo {
         return (T) redirectParameters[index];
     }
 
+    /**
+     * @deprecated the original invocation is replaced, so its arguments are only informational.
+     * Changing one has no effect; build the replacement value yourself and pass it to
+     * {@link #setReturnValue(Object)}.
+     */
+    @Deprecated
     public void setRedirectParameter(int index, Object value) {
         if (index < 0 || index >= redirectParameters.length) {
             throw new IllegalArgumentException("Invalid redirect parameter index: " + index

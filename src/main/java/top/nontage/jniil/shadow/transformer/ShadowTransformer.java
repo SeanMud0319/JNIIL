@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+@Deprecated
 public class ShadowTransformer {
     private static final Instrumentation inst = JNIIL.getInstrumentation();
     private static final ShadowContext context = ShadowContextHolder.INSTANCE;

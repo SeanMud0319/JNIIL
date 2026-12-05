@@ -17,7 +17,7 @@ public class MethodInfo {
     }
 
     public Object[] getArguments() {
-        return arguments;
+        return arguments == null ? null : arguments.clone();
     }
 
     @SuppressWarnings("unchecked")
@@ -33,12 +33,12 @@ public class MethodInfo {
     @SuppressWarnings("unchecked")
     public <T> T getLocal(String name) {
         String key = normalizeKey(name);
-        T var = (T) capturedLocals.get(key);
-        if (var == null) {
+        // containsKey instead of a null check: a captured variable is allowed to hold null.
+        if (!capturedLocals.containsKey(key)) {
             throw new IllegalStateException("Local variable '" + name + "' was not captured. " +
                     "Make sure to include it in @Capture annotation and that it's in scope at injection point.");
         }
-        return var;
+        return (T) capturedLocals.get(key);
     }
 
     public <T> T getLocal(int slot) {
@@ -46,7 +46,9 @@ public class MethodInfo {
     }
 
     public <T> void setLocal(String name, T value) {
-        getLocal(name);
+        if (value == null && !capturedLocals.containsKey(normalizeKey(name))) {
+            throw new IllegalStateException("Local variable '" + name + "' was not captured.");
+        }
         capturedLocals.put(normalizeKey(name), value);
     }
 

@@ -154,9 +154,10 @@ public class ClassMatcher {
     public ClassMatcher skipMethodParameterTypes(Class<?>... paramTypes) {
         this.methodFilter = this.methodFilter.and(m -> {
             Class<?>[] actualParams = m.getParameterTypes();
+            // Only an exact parameter-type match is skipped; anything else stays selected.
             if (actualParams.length != paramTypes.length) return true;
             for (int i = 0; i < paramTypes.length; i++) {
-                if (!actualParams[i].equals(paramTypes[i])) return false;
+                if (!actualParams[i].equals(paramTypes[i])) return true;
             }
             return false;
         });
@@ -210,9 +211,10 @@ public class ClassMatcher {
     public ClassMatcher skipConstructorParameterTypes(Class<?>... paramTypes) {
         this.constructorFilter = this.constructorFilter.and(c -> {
             Class<?>[] actualParams = c.getParameterTypes();
+            // Only an exact parameter-type match is skipped; anything else stays selected.
             if (actualParams.length != paramTypes.length) return true;
             for (int i = 0; i < paramTypes.length; i++) {
-                if (!actualParams[i].equals(paramTypes[i])) return false;
+                if (!actualParams[i].equals(paramTypes[i])) return true;
             }
             return false;
         });

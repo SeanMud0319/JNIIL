@@ -39,9 +39,9 @@ import top.nontage.jniil.test.target.StandardTarget;
  *
  * <p><b>Expected behavior:</b></p>
  * When {@code StandardTarget.calculateBirthYear(int)} executes and reaches
- * line 20 in the original source file, this injector will execute:
+ * line 21 in the original source file, this injector will execute:
  * <pre>
- * System.out.println("Hello World " + [age parameter]);
+ * System.out.println("Hello World " + [year parameter]);
  * </pre>
  *
  * <p><b>Important warnings:</b></p>
@@ -70,20 +70,22 @@ public class StandardAtLineExample implements Injectable {
      *   <li>{@code targetMethodParamTypes} - Required to identify the correct overload</li>
      * </ul>
      *
-     * <p><b>@At(line = 20) - Injection position:</b></p>
-     * The code will be inserted right at line 20 of the {@code calculateBirthYear}
-     * method's source file.
+     * <p><b>@At(line = 21) - Injection position:</b></p>
+     * The code will be inserted right at line 21 of the {@code calculateBirthYear}
+     * method's source file (the {@code System.out.println(...)} line).
      *
-     * <p><b>Why line 20?</b></p>
-     * This is an arbitrary example value. In practice, you would:
+     * <p><b>Why line 21?</b></p>
+     * Line 20 is the closing brace of the {@code if (currentYear < 0)} block and therefore has no
+     * bytecode of its own; targeting it makes Javassist fall back to the next line that has code.
+     * In practice you would:
      * <ol>
      *   <li>Open {@code StandardTarget.java}</li>
-     *   <li>Find the line number where you want to inject</li>
+     *   <li>Find the line number of the statement you want to inject at</li>
      *   <li>Adjust this value to match your target</li>
      * </ol>
      *
      * <p><b>Troubleshooting:</b></p>
-     * If injection at line 20 fails:
+     * If the injection point looks wrong:
      * <ul>
      *   <li>Check that {@code StandardTarget} was compiled with {@code -g}</li>
      *   <li>Verify the actual line number hasn't changed due to code edits</li>
@@ -95,19 +97,17 @@ public class StandardAtLineExample implements Injectable {
             targetMethodName = "calculateBirthYear",
             targetMethodParamTypes = {int.class}
     )
-    @At(line = 20)
+    @At(line = 21)
     @Override
     public String getInjectSourceCode(CtMethod ctMethod) {
         /*
          * Injected code uses Javassist's $1 variable:
-         * - $1 = the first parameter (age) passed to calculateBirthYear()
+         * - $1 = the first parameter (year) passed to calculateBirthYear()
          *
-         * Note: This code will be inserted AFTER the bytecode instructions
-         * corresponding to source line 20 have been processed.
+         * The code is inserted before the instructions of source line 21.
          *
-         * For insertions BEFORE line 20, use @At(line = 20, shiftBefore = true)
-         * For insertions AFTER line 20, use @At(line = 20, shiftAfter = true)
-         * (shiftAfter is the default behavior when not specified)
+         * Note: StandardMethodInjector has no "shiftAfter" knob for line injection; use
+         * @At(opcode = ..., shiftAfter = true) when you need to inject after a specific instruction.
          */
         return "System.out.println(\"Hello World \" + $1);";
     }

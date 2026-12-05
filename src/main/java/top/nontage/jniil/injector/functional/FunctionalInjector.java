@@ -2,6 +2,7 @@ package top.nontage.jniil.injector.functional;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.MethodInsnNode;
@@ -28,18 +29,6 @@ import java.util.List;
 
 public class FunctionalInjector extends AbstractMethodInjector {
 
-    private static class CachedClass {
-        final ClassNode node;
-        final byte[] bytecode;
-        final ClassReader reader;
-
-        CachedClass(ClassNode node, byte[] bytecode, ClassReader reader) {
-            this.node = node;
-            this.bytecode = bytecode;
-            this.reader = reader;
-        }
-    }
-
     @Override
     public void inject(Object... injectable) throws Exception {
         for (Object i : injectable) this.inject(i);
@@ -58,17 +47,18 @@ public class FunctionalInjector extends AbstractMethodInjector {
             checkMethod(method);
 
             TargetInfo info = extractTargetInfo(funInjectable, method);
-            ClassLoader loader = getTargetLoader(info).unwarp();
-            Class<?> targetClass = Class.forName(info.typeName, true, loader);
+            ClassLoader loader = getTargetLoader(info).unwrap();
+            // false: resolving a target must not run its static initializer before we instrument it.
+            Class<?> targetClass = Class.forName(info.typeName, false, loader);
 
             if (JNIIL.isFunctionalVerifyToggle()) {
                 isClassLoaderCompatible(injectableInstance.getClass(), targetClass);
             }
 
             if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(Class.forName(info.typeName), false);
+                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
                 if (modified != null && modified.length > 0) {
-                    InjectionCacheProxy.put(targetClass.getName(), modified);
+                    InjectionCacheProxy.put(targetClass, modified);
                 }
             }
 
@@ -120,6 +110,12 @@ public class FunctionalInjector extends AbstractMethodInjector {
                 MethodInsnNode anchor = resolver.resolveInvokeRedirectAnchor();
                 InsnList injectedCode = generator.generateInvokeRedirectCode(anchor, method);
                 resolver.replaceInvokeRedirectAnchor(anchor, injectedCode);
+            } else if (resolver.getType() == InjectionPointResolver.InjectionType.AFTER) {
+                // @After must run on every exit path, not only on the last return instruction.
+                List<AbstractInsnNode> returnAnchors = resolver.resolveReturnAnchors();
+                for (AbstractInsnNode returnAnchor : returnAnchors) {
+                    targetMethod.instructions.insertBefore(returnAnchor, generator.generateForReturn());
+                }
             } else {
                 InsnList injectedCode = generator.generate();
                 resolver.inject(injectedCode);
@@ -134,35 +130,10 @@ public class FunctionalInjector extends AbstractMethodInjector {
 
             apply(targetClass, finalBytecode, baseBytecode);
             injectedClasses.add(info.typeName);
-            InjectionCacheProxy.put(info.typeName, finalBytecode);
-            InjectionCacheProxy.put(info.typeName, cn);
+            InjectionCacheProxy.put(targetClass, finalBytecode);
+            InjectionCacheProxy.put(targetClass, cn);
 
         }
-    }
-
-    private CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
-        ClassNode cachedNode = InjectionCacheProxy.getNode(typeName);
-        byte[] cachedBytecode = InjectionCacheProxy.contains(typeName) ? InjectionCacheProxy.get(targetClass) : null;
-
-        if (cachedNode == null && cachedBytecode != null) {
-            ClassReader cr = new ClassReader(cachedBytecode);
-            ClassNode cn = new ClassNode();
-            cr.accept(cn, ClassReader.EXPAND_FRAMES);
-            InjectionCacheProxy.put(typeName, cn);
-            return new CachedClass(cn, cachedBytecode, cr);
-        }
-
-        if (cachedNode != null && cachedBytecode != null) {
-            ClassReader reader = new ClassReader(cachedBytecode);
-            return new CachedClass(cachedNode, cachedBytecode, reader);
-        }
-
-        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
-        ClassReader cr = new ClassReader(originalBytecode);
-        ClassNode cn = new ClassNode();
-        cr.accept(cn, ClassReader.EXPAND_FRAMES);
-
-        return new CachedClass(cn, originalBytecode, cr);
     }
 
     private byte[] generateBytecode(ClassNode cn, ClassReader cr, String typeName, byte[] originalBytecode, ClassLoader targetLoader) throws BytecodeVerifyException {

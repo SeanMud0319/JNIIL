@@ -63,57 +63,132 @@ public class InjectionCacheProxy implements Opcodes {
     private static Map<String, ClassNode> NODE_CACHE;
 
     static {
-        Class<?> hiddenCacheClass = null;
-        try {
-            hiddenCacheClass = InjectionUtil.findClassAcrossClassLoaders("top.nontage.jniil.injector.cache.InjectionCache");
-        } catch (Throwable ignored) {
-            try {
-                ClassLoader injectionCacheLoader = new ClassLoader(null) {
-                    @Override
-                    public Class<?> loadClass(String name) throws ClassNotFoundException {
-                        if (name.equals("top.nontage.jniil.injector.cache.InjectionCache"))
-                            throw new ClassNotFoundException();
-                        return super.loadClass(name);
-                    }
-                };
-                byte[] classBytes = generateInjectionCacheBytes();
-                hiddenCacheClass = UnsafeUtil.defineClass("top.nontage.jniil.injector.cache.InjectionCache", injectionCacheLoader, classBytes);
-            } catch (Throwable t) {
-                throw new RuntimeException("Failed to initial InjectionCacheProxy: ", t);
-            }
-        } finally {
-            if (hiddenCacheClass != null) {
-                try {
-                    Field byteField = hiddenCacheClass.getDeclaredField("CACHE");
-                    byteField.setAccessible(true);
-                    CACHE = (Map<String, byte[]>) byteField.get(null);
+        Class<?> hiddenCacheClass = findExistingCache();
+        if (hiddenCacheClass != null && !looksLikeInjectionCache(hiddenCacheClass)) {
+            System.err.println("[JNIIL] Ignoring foreign class '" + hiddenCacheClass.getName()
+                    + "' which shadows JNIIL's shared injection cache.");
+            hiddenCacheClass = null;
+        }
+        if (hiddenCacheClass == null) {
+            hiddenCacheClass = defineInjectionCache();
+        }
 
-                    Field nodeField = hiddenCacheClass.getDeclaredField("NODE_CACHE");
-                    nodeField.setAccessible(true);
-                    NODE_CACHE = (Map<String, ClassNode>) nodeField.get(null);
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            } else {
-                CACHE = new ConcurrentHashMap<>();
-                NODE_CACHE = new ConcurrentHashMap<>();
+        Map<String, byte[]> cache = null;
+        Map<String, ClassNode> nodeCache = null;
+        if (hiddenCacheClass != null) {
+            try {
+                Field byteField = hiddenCacheClass.getDeclaredField("CACHE");
+                byteField.setAccessible(true);
+                cache = (Map<String, byte[]>) byteField.get(null);
+
+                Field nodeField = hiddenCacheClass.getDeclaredField("NODE_CACHE");
+                nodeField.setAccessible(true);
+                nodeCache = (Map<String, ClassNode>) nodeField.get(null);
+            } catch (Throwable t) {
+                System.err.println("[JNIIL] Cannot bind the shared injection cache (" + t
+                        + "). Falling back to a per-classloader cache: injected bytecode will not be shared across classloaders.");
             }
+        }
+        // Never leave the maps null: every accessor would NPE afterwards.
+        CACHE = cache != null ? cache : new ConcurrentHashMap<String, byte[]>();
+        NODE_CACHE = nodeCache != null ? nodeCache : new ConcurrentHashMap<String, ClassNode>();
+    }
+
+    private static Class<?> findExistingCache() {
+        try {
+            return InjectionUtil.findClassAcrossClassLoaders("top.nontage.jniil.injector.cache.InjectionCache");
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
-    public static void put(Class<?> clazz, byte[] bytecode) { CACHE.put(clazz.getName(), bytecode); }
-    public static void put(String className, byte[] bytecode) { CACHE.put(className, bytecode); }
-    public static void put(String className, ClassNode node) { NODE_CACHE.put(className, node); }
+    private static Class<?> defineInjectionCache() {
+        try {
+            ClassLoader injectionCacheLoader = new ClassLoader(null) {
+                @Override
+                public Class<?> loadClass(String name) throws ClassNotFoundException {
+                    if (name.equals("top.nontage.jniil.injector.cache.InjectionCache"))
+                        throw new ClassNotFoundException();
+                    return super.loadClass(name);
+                }
+            };
+            return UnsafeUtil.defineClass("top.nontage.jniil.injector.cache.InjectionCache",
+                    injectionCacheLoader, generateInjectionCacheBytes());
+        } catch (Throwable t) {
+            System.err.println("[JNIIL] Failed to define the shared injection cache (" + t
+                    + "). Falling back to a per-classloader cache: injected bytecode will not be shared across classloaders.");
+            return null;
+        }
+    }
 
-    public static byte[] get(Class<?> clazz) { return CACHE.get(clazz.getName()); }
-    public static byte[] get(String className) { return CACHE.get(className); }
-    public static ClassNode getNode(String className) { return NODE_CACHE.get(className); }
-    public static ClassNode removeNode(String className) { return NODE_CACHE.remove(className); }
+    /**
+     * Structural check instead of a name-only match: only a class exposing both expected static maps
+     * may be adopted as the shared cache.
+     */
+    private static boolean looksLikeInjectionCache(Class<?> type) {
+        try {
+            Field cacheField = type.getDeclaredField("CACHE");
+            Field nodeField = type.getDeclaredField("NODE_CACHE");
+            return Map.class.isAssignableFrom(cacheField.getType())
+                    && Map.class.isAssignableFrom(nodeField.getType());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
-    public static boolean contains(Class<?> clazz) { return CACHE.containsKey(clazz.getName()); }
-    public static boolean contains(String className) { return CACHE.containsKey(className); }
-    public static boolean containsNode(String className) { return NODE_CACHE.containsKey(className); }
+    /**
+     * Normalizes a class name to the dotted form.
+     *
+     * <p>Callers hand in either the binary name ({@code a.b.C}) or the internal name ({@code a/b/C});
+     * the latter shows up naturally inside {@link java.lang.instrument.ClassFileTransformer} which
+     * receives internal names. Before this normalization, lookups using internal names silently
+     * missed the cache.</p>
+     */
+    private static String key(String className) {
+        return className == null ? null : className.replace('/', '.');
+    }
 
+    /**
+     * Cache key for a loaded class: identity of its classloader plus the binary name.
+     *
+     * <p>Two classloaders may define classes with the same binary name (plugins, OSGi, JPMS layers).
+     * Without the loader part, bytecode injected into one copy would be reused as the base for the
+     * other copy, silently mixing classes from unrelated loaders.</p>
+     */
+    private static String key(Class<?> clazz) {
+        ClassLoader loader = clazz.getClassLoader();
+        return (loader == null ? "boot" : "loader@" + System.identityHashCode(loader))
+                + "|" + clazz.getName();
+    }
+
+    public static void put(Class<?> clazz, byte[] bytecode) { CACHE.put(key(clazz), bytecode); }
+
+    /**
+     * Loader-agnostic variant. Prefer {@link #put(Class, byte[])} whenever a {@code Class} is at hand.
+     */
+    public static void put(String className, byte[] bytecode) { CACHE.put(key(className), bytecode); }
+    public static void put(String className, ClassNode node) { NODE_CACHE.put(key(className), node); }
+    public static void put(Class<?> clazz, ClassNode node) { NODE_CACHE.put(key(clazz), node); }
+
+    public static byte[] get(Class<?> clazz) { return CACHE.get(key(clazz)); }
+    public static byte[] get(String className) { return CACHE.get(key(className)); }
+    public static ClassNode getNode(String className) { return NODE_CACHE.get(key(className)); }
+    public static ClassNode getNode(Class<?> clazz) { return NODE_CACHE.get(key(clazz)); }
+    public static ClassNode removeNode(String className) { return NODE_CACHE.remove(key(className)); }
+    public static ClassNode removeNode(Class<?> clazz) { return NODE_CACHE.remove(key(clazz)); }
+
+    public static boolean contains(Class<?> clazz) { return CACHE.containsKey(key(clazz)); }
+    public static boolean contains(String className) { return CACHE.containsKey(key(className)); }
+    public static boolean containsNode(String className) { return NODE_CACHE.containsKey(key(className)); }
+    public static boolean containsNode(Class<?> clazz) { return NODE_CACHE.containsKey(key(clazz)); }
+
+    /**
+     * Forgets every cached bytecode.
+     *
+     * <p><b>Warning:</b> already injected classes keep their instrumented bytecode, but later
+     * injections start from the <b>original</b> class bytes again and therefore overwrite the existing
+     * instrumentation instead of building on it. Only use it between independent test runs.</p>
+     */
     public static void clear() {
         CACHE.clear();
         NODE_CACHE.clear();

@@ -36,6 +36,7 @@ and zero-overhead reflection replacement.
         - [FunctionalInjector](#functionalinjector)
     - [Monitor](#monitor)
     - [Accessor](#accessor)
+- [Additional APIs](#additional-apis)
 - [Project Structure](#project-structure)
 - [Build & Test](#build--test)
 - [License](#license)
@@ -83,13 +84,26 @@ import top.nontage.jniil.agent.JNIILBootstrap;
 
 public class Main {
     public static void main(String[] args) {
-        // Initialization
-        JNIILBootstrap.install(JNIILBootstrap.MODE.ATTACH_API);
+        // Initialization - must be the very first statement
+        JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);
 
         // Your code here...
     }
 }
 ```
+
+`JNIILBootstrap.install(...)` must run **before** any other JNIIL class is touched, otherwise the core
+classes end up in the wrong classloader and JNIIL aborts with an explanatory error.
+
+### Choosing a mode
+
+| Mode         | Requirements                                                                                                   |
+|--------------|----------------------------------------------------------------------------------------------------------------|
+| `NATIVE`     | Bundled JVM natives: **Windows x86-64** and **Linux x86-64** only. No JVM flags needed.                        |
+| `ATTACH_API` | Self-attach must be allowed: `-Djdk.attach.allowAttachSelf=true`. On Java 9+ some JVMs also need the `--add-opens` flags listed in the `JNIILBootstrap` javadoc. |
+
+On any other platform (macOS, ARM, Alpine, minimal JREs) `NATIVE` reports a clear error; use
+`ATTACH_API` there, or build `jvm-context` with a native library for that platform.
 
 ---
 
@@ -157,15 +171,21 @@ public class MyInstructionInjector implements InsnInjectable {
             targetMethodName = "process",
             targetMethodParamTypes = {int.class}
     )
+    // Anchor on the first BIPUSH and insert the extra instructions after it.
     @At(opcode = BIPUSH, shiftAfter = true)
     @Override
     public InsnList apply(InsnContext ctx, InsnList insns) {
+        // Replaces the pushed constant: push the new value, then drop the old one.
+        // (Use type matching IntInsnNode for BIPUSH; VarInsnNode is only for *LOAD/*STORE.)
+        insns.add(new IntInsnNode(BIPUSH, 5));
         insns.add(new InsnNode(POP));
-        insns.add(new VarInsnNode(BIPUSH, 5));
         return insns;
     }
 }
 ```
+
+> The `MyTarget` referenced above is your own target class, e.g.
+> `class MyTarget { int process(int value) { return value * 2; } }`.
 
 **When to use:** Need precise control over individual bytecode instructions, understand JVM opcodes.
 
@@ -237,6 +257,9 @@ dispatch call at method entry that routes to registered listeners.
 ```java
 import top.nontage.jniil.monitor.*;
 
+import java.lang.reflect.Executable;
+import java.lang.reflect.Method;
+
 public class MonitorDemo {
     public static void registerMonitor() throws Exception {
         Method method = MyTarget.class.getMethod("deposit", int.class);
@@ -246,6 +269,7 @@ public class MonitorDemo {
                                  Executable method, Object[] args,
                                  InvocationControl control) {
                 System.out.println("Deposit: " + args[0]);
+                args[0] = Math.min((Integer) args[0], 500); // changes are written back
             }
         });
     }
@@ -255,11 +279,20 @@ public class MonitorDemo {
 **Features:**
 
 - Caller inspection (`CallerDetail`)
-- Argument inspection and modification
+- Argument inspection and modification (changes are written back to the real arguments)
 - Execution cancellation (`control.cancel()`)
-- Return value override (`control.setReturnValue()`)
-- Constructor interception
+- Return value override (`control.setReturnValue()`, which also implies `cancel()`)
+- Constructor interception (`register(Constructor, ...)` / `registerAllConstructors`)
 - Pattern matching with `ClassMatcher`
+- `InvocationMonitor.unregister(...)` / `InvocationMonitor.reset()`
+
+**Semantics worth knowing:**
+
+- Listener exceptions propagate to the caller of the intercepted method (a `RuntimeException` from a
+  listener replaces the method's normal execution).
+- Cancelling a **constructor** cannot undo the allocation: the caller receives a partially initialized
+  object.
+- Calls made from *inside* a listener are not monitored again (per-thread re-entrancy guard).
 
 ---
 
@@ -301,8 +334,9 @@ String result = accessor.greet("Hello");
 - `@Invoker` - Method invocation
 - Both annotations can be mixed in the same interface
 - Supports instance and static fields/methods via `isStatic` flag
-- Can invoke private methods
-- Accessor caching per instance
+- Can invoke private methods and read inherited fields/methods
+- Accessor caching: same instance + interface returns the same accessor; the cache is identity based and
+  does not keep the target alive
 - Zero reflection overhead - direct-call speed
 
 **Static Access Rules:**
@@ -310,6 +344,31 @@ String result = accessor.greet("Hello");
 - Interface methods must NOT be static
 - Use `isStatic = true` for static fields or methods
 - Mismatch between `isStatic` and actual target throws an exception
+- Generating a setter for a `final` field is rejected (use `UnsafeUtil.forceSet` instead)
+
+**Bootstrap classes (Java 22+):** a target loaded by the bootstrap classloader needs the accessor
+interface annotated with `@BootAccessor`, which asks JNIIL to define that interface in the bootstrap
+classloader as well.
+
+---
+
+## Additional APIs
+
+| API | Purpose |
+|---|---|
+| `@Overwrite` | Replace the whole method body (Standard/Functional injector) |
+| `@ReplaceCall` | Replace specific method calls inside the target body (`value`, `limit`, `counts`) |
+| `@InvokeRedirect` | Redirect one invocation; supports constructor invocations (`new Foo(...)`) with a static hook |
+| `@Mutable` / `@Shadow` / `@ShadowOf` / `@ViewOnly` | Shadow subsystem (experimental, see below) |
+| `@FillLocalVariableTable` | Add missing local-variable entries before injecting |
+| `@InjectClassInfo` | Define a class into a target classloader (requires an explicit anchor) |
+| `ClassInjector` | Programmatic version of `@InjectClassInfo` |
+| `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | Roll back an injection |
+| `JNIIL.enableClassOutput(dir)` / `enableMethodOutput(dir)` | Dump instrumented classes for debugging |
+| `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | Bytecode verification switches |
+
+**Shadow subsystem:** still present in the artifact but unmaintained/experimental (no tests, no
+documentation), so it should not be relied upon.
 
 ---
 
@@ -320,13 +379,17 @@ src/
 ├── main/java/top/nontage/jniil/
 │   ├── accessor/          # AccessorFactory and related classes
 │   ├── agent/             # JNIILBootstrap - framework initialization
-│   ├── annotations/       # @Accessor, @Invoker, @Before, @After, @At, @Capture
+│   ├── annotations/       # @Accessor, @Invoker, @Before, @After, @At, @Capture, ...
 │   ├── injector/          # Injector implementations
 │   │   ├── functional/    # FunctionalInjector (event-driven)
 │   │   ├── insn/          # InstructionInjector (ASM-based)
+│   │   ├── cache/         # cross-classloader bytecode cache
+│   │   ├── revert/        # InjectionReverter
 │   │   └── StandardMethodInjector (Javassist-based)
 │   ├── monitor/           # InvocationMonitor (AOP-style interception)
-│   └── utils/             # Utility classes
+│   ├── shadow/            # experimental shadow subsystem
+│   ├── utils/             # Utility classes
+│   └── verify/            # BytecodeVerifier
 │
 └── test/java/top/nontage/jniil/test/
     ├── accessor/          # Accessor tests and targets
@@ -348,28 +411,34 @@ src/
 # Run specific component tests
 ./gradlew testStandard
 ./gradlew testInstruction
-./gradlew testFunctional 
-./gradlew testMonitor    
-./gradlew testAccessor   
+./gradlew testFunctional
+./gradlew testAccessor
+./gradlew testMonitor      # runs the monitor suite
+./gradlew testClassInjector
+./gradlew testInjectionUtil
+./gradlew testUnsafeUtil
+./gradlew testJvmContext
 
-# Run manual examples
-./gradlew runStandard    
-./gradlew runInstruction 
-./gradlew runFunctional  
-./gradlew runMonitor     
-./gradlew runAccessor    
+# Run manual examples (they use MODE.ATTACH_API, so the task adds
+# -Djdk.attach.allowAttachSelf=true and the required --add-opens flags)
+./gradlew runStandard
+./gradlew runInstruction
+./gradlew runFunctional
+./gradlew runMonitor
+./gradlew runAccessor
+./gradlew runExample
 
 # Build shadow JAR
 ./gradlew shadowJar
 
-# Publish to local Maven repository
+# Publish to local Maven repository (requires a Java 11+ launcher)
 ./gradlew publishToMavenLocal
 ```
 
 ### Requirements
 
-- Java 8 or higher
-- Gradle 8.0 or higher
+- Java 8 or higher, Gradle 8.0 or higher
+- `publishToMavenLocal` needs a Java 11+ Gradle launcher; on a Java 8 launcher that task does not exist
 
 ---
 
@@ -415,6 +484,7 @@ API。該函式庫支援執行時期方法修改、AOP 風格的方法攔截，�
         - [FunctionalInjector](#functionalinjector-1)
     - [Monitor](#monitor-1)
     - [Accessor](#accessor-1)
+- [其他 API](#其他-api)
 - [專案結構](#專案結構)
 - [建置與測試](#建置與測試)
 - [授權條款](#授權條款)
@@ -462,13 +532,26 @@ import top.nontage.jniil.agent.JNIILBootstrap;
 
 public class Main {
     public static void main(String[] args) {
-        // 初始化
-        JNIILBootstrap.install(JNIILBootstrap.MODE.ATTACH_API);
+        // 初始化：必須是 main() 的第一行
+        JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);
 
         // 你的程式碼...
     }
 }
 ```
+
+`JNIILBootstrap.install(...)` 必須在任何其他 JNIIL 類別被使用之前執行，否則核心類別會落到錯的
+classloader，JNIIL 會直接中止並說明原因。
+
+### 模式選擇
+
+| 模式           | 需求                                                                                                          |
+|----------------|---------------------------------------------------------------------------------------------------------------|
+| `NATIVE`       | 內附原生函式庫只有 **Windows x86-64** 與 **Linux x86-64**，不需要任何 JVM 參數。                              |
+| `ATTACH_API`   | 需允許 self-attach：`-Djdk.attach.allowAttachSelf=true`；Java 9+ 部分 JVM 還需要 `JNIILBootstrap` javadoc 列出的 `--add-opens`。 |
+
+其他平台（macOS、ARM、Alpine、精簡 JRE）上 `NATIVE` 會直接回報清楚的錯誤，請改用 `ATTACH_API`，或自行
+以該平台的原生函式庫建置 `jvm-context`。
 
 ---
 
@@ -534,15 +617,21 @@ public class MyInstructionInjector implements InsnInjectable {
             targetMethodName = "process",
             targetMethodParamTypes = {int.class}
     )
+    // 以第一個 BIPUSH 為錨點，把指令插在它後面
     @At(opcode = BIPUSH, shiftAfter = true)
     @Override
     public InsnList apply(InsnContext ctx, InsnList insns) {
+        // 取代原本壓入的常數：先壓新值，再丟掉舊值。
+        // BIPUSH 屬於 IntInsnNode；VarInsnNode 只能用於 *LOAD/*STORE。
+        insns.add(new IntInsnNode(BIPUSH, 5));
         insns.add(new InsnNode(POP));
-        insns.add(new VarInsnNode(BIPUSH, 5));
         return insns;
     }
 }
 ```
+
+> 上述 `MyTarget` 是你自己的目標類別，例如
+> `class MyTarget { int process(int value) { return value * 2; } }`。
 
 **適用場景：** 需要精確控制個別位元組碼指令，理解 JVM 運算碼。
 
@@ -613,6 +702,9 @@ public class MyHooks implements FunctionalInjectable {
 ```java
 import top.nontage.jniil.monitor.*;
 
+import java.lang.reflect.Executable;
+import java.lang.reflect.Method;
+
 public class MonitorDemo {
     public static void registerMonitor() throws Exception {
         Method method = MyTarget.class.getMethod("deposit", int.class);
@@ -622,6 +714,7 @@ public class MonitorDemo {
                                  Executable method, Object[] args,
                                  InvocationControl control) {
                 System.out.println("存款: " + args[0]);
+                args[0] = Math.min((Integer) args[0], 500); // 修改會寫回真正的參數
             }
         });
     }
@@ -631,11 +724,18 @@ public class MonitorDemo {
 **功能：**
 
 - 呼叫者檢查（`CallerDetail`）
-- 參數檢查與修改
+- 參數檢查與修改（修改會寫回真正的參數）
 - 執行取消（`control.cancel()`）
-- 回傳值覆寫（`control.setReturnValue()`）
-- 建構子攔截
+- 回傳值覆寫（`control.setReturnValue()`，同時隱含 `cancel()`）
+- 建構子攔截（`register(Constructor, ...)` / `registerAllConstructors`）
 - 使用 `ClassMatcher` 進行模式匹配
+- `InvocationMonitor.unregister(...)` / `InvocationMonitor.reset()`
+
+**需要知道的語意：**
+
+- listener 拋出的例外會傳給被攔截方法的呼叫端（等於取代原本的執行）。
+- 取消（cancel）**建構子**無法回收已配置的物件：呼叫端會拿到「部分初始化」的實例。
+- 在 listener 內部呼叫的其他被監控方法不會再次被攔截（per-thread 重入保護）。
 
 ---
 
@@ -676,8 +776,8 @@ String result = accessor.greet("Hello");
 - `@Invoker` - 方法呼叫
 - 兩個註解可以在同一個介面中混合使用
 - 透過 `isStatic` 旗標支援實例和靜態欄位/方法
-- 可以呼叫私有方法
-- 每個實例的 Accessor 快取
+- 可以呼叫私有方法，也能存取繼承來的欄位/方法
+- Accessor 快取：同一實例 + 同一介面會拿到同一個 accessor；快取以 identity 為 key，不會拉住實例
 - 零反射開銷 - 直接呼叫速度
 
 **靜態存取規則：**
@@ -685,6 +785,29 @@ String result = accessor.greet("Hello");
 - 介面方法不能是 `static`
 - 靜態欄位或方法使用 `isStatic = true`
 - `isStatic` 與實際目標不符時會拋出例外
+- 對 `final` 欄位產生 setter 會直接被拒絕（請改用 `UnsafeUtil.forceSet`）
+
+**Bootstrap 類別（Java 22+）：** 目標若由 bootstrap classloader 載入，accessor 介面需要標註
+`@BootAccessor`，讓 JNIIL 也把該介面定義進 bootstrap classloader。
+
+---
+
+## 其他 API
+
+| API | 用途 |
+|---|---|
+| `@Overwrite` | 覆寫整個方法本體（Standard/Functional injector） |
+| `@ReplaceCall` | 取代目標方法內指定的呼叫（`value`、`limit`、`counts`） |
+| `@InvokeRedirect` | 重導單一呼叫；支援建構子呼叫（`new Foo(...)`），hook 必須是 static |
+| `@Mutable` / `@Shadow` / `@ShadowOf` / `@ViewOnly` | shadow 子系統（實驗性，見下） |
+| `@FillLocalVariableTable` | 注入前補齊區域變數表 |
+| `@InjectClassInfo` | 把類別定義進目標 classloader（必須明確指定 anchor） |
+| `ClassInjector` | `@InjectClassInfo` 的程式化版本 |
+| `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | 還原注入 |
+| `JNIIL.enableClassOutput(dir)` / `enableMethodOutput(dir)` | 匯出注入後的類別以便除錯 |
+| `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | bytecode 驗證開關 |
+
+**Shadow 子系統：** 仍存在於發佈物中，但屬於未維護的實驗性功能（沒有測試、沒有文件），不建議依賴。
 
 ---
 
@@ -695,13 +818,17 @@ src/
 ├── main/java/top/nontage/jniil/
 │   ├── accessor/          # AccessorFactory 及相關類別
 │   ├── agent/             # JNIILBootstrap - 框架初始化
-│   ├── annotations/       # @Accessor, @Invoker, @Before, @After, @At, @Capture
+│   ├── annotations/       # @Accessor, @Invoker, @Before, @After, @At, @Capture, ...
 │   ├── injector/          # Injector 實作
 │   │   ├── functional/    # FunctionalInjector（事件驅動）
 │   │   ├── insn/          # InstructionInjector（基於 ASM）
+│   │   ├── cache/         # 跨 classloader 的 bytecode 快取
+│   │   ├── revert/        # InjectionReverter
 │   │   └── StandardMethodInjector（基於 Javassist）
 │   ├── monitor/           # InvocationMonitor（AOP 風格攔截）
-│   └── utils/             # 工具類別
+│   ├── shadow/            # 實驗性 shadow 子系統
+│   ├── utils/             # 工具類別
+│   └── verify/            # BytecodeVerifier
 │
 └── test/java/top/nontage/jniil/test/
     ├── accessor/          # Accessor 測試與目標
@@ -721,30 +848,36 @@ src/
 ./gradlew test
 
 # 執行特定元件的測試
-./gradlew testStandard  
-./gradlew testInstructio
+./gradlew testStandard
+./gradlew testInstruction
 ./gradlew testFunctional
-./gradlew testMonitor   
-./gradlew testAccessor  
+./gradlew testAccessor
+./gradlew testMonitor       # 執行 monitor 測試套件
+./gradlew testClassInjector
+./gradlew testInjectionUtil
+./gradlew testUnsafeUtil
+./gradlew testJvmContext
 
-# 執行手動範例
-./gradlew runStandard   
+# 執行手動範例（使用 MODE.ATTACH_API，任務會自動加上
+# -Djdk.attach.allowAttachSelf=true 與必要的 --add-opens）
+./gradlew runStandard
 ./gradlew runInstruction
-./gradlew runFunctional 
-./gradlew runMonitor    
-./gradlew runAccessor   
+./gradlew runFunctional
+./gradlew runMonitor
+./gradlew runAccessor
+./gradlew runExample
 
 # 建置 Shadow JAR
 ./gradlew shadowJar
 
-# 發布到本地 Maven 倉庫
+# 發布到本地 Maven 倉庫（需要 Java 11+ 的 Gradle 啟動 JVM）
 ./gradlew publishToMavenLocal
 ```
 
 ### 需求
 
-- Java 8 或更高版本
-- Gradle 8.0 或更高版本
+- Java 8 或更高版本、Gradle 8.0 或更高版本
+- `publishToMavenLocal` 需要 Java 11+ 的 Gradle 啟動 JVM；在 Java 8 上該任務不存在
 
 ---
 

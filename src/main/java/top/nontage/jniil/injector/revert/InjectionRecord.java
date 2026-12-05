@@ -3,6 +3,7 @@ package top.nontage.jniil.injector.revert;
 import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.injector.base.AbstractMethodInjector;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -62,14 +63,13 @@ public class InjectionRecord {
      * @throws UnsupportedOperationException if {@code JNIIL.isStoreRevertByteCode()} is false.
      */
     public static List<InjectionRecord> getInjectionHistory(Class<?> clazz) {
-        if (!JNIIL.isStoreRevertByteCode()) {
-            throw new UnsupportedOperationException("Store Revert not enabled. Use JNIIL.setStoreRevertByteCode(true) to enable.");
-        }
+        AbstractMethodInjector.requireRevertStorage();
 
         List<InjectionRecord> history = AbstractMethodInjector.getInjectionRecords().get(clazz);
         if (history == null) {
             return Collections.emptyList();
         }
-        return Collections.unmodifiableList(history);
+        // Snapshot: the live list is appended to while injections happen.
+        return Collections.unmodifiableList(new ArrayList<>(history));
     }
 }

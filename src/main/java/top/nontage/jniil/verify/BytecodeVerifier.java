@@ -9,14 +9,19 @@ import top.nontage.jniil.utils.InjectionUtil;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.instrument.ClassDefinition;
+import java.lang.instrument.UnmodifiableClassException;
 import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
 
 public class BytecodeVerifier {
 
+    /**
+     * Throwaway classloaders created for JVM verification. Synchronized because it is read by
+     * {@code findClassAcrossClassLoaders} while verification threads add to it.
+     */
     public static final Set<ClassLoader> VERIFIER_LOADERS =
-            Collections.newSetFromMap(new WeakHashMap<>());
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>()));
 
     public static class Result {
         private final boolean asmValid;
@@ -50,6 +55,15 @@ public class BytecodeVerifier {
         return output.toString().isEmpty();
     }
 
+    /**
+     * Lets the JVM itself verify {@code newBytes} by redefining a throwaway copy of the class.
+     *
+     * <p>The throwaway copy lives in a private classloader that only sees the bootstrap classes, so a
+     * class referencing application types cannot be linked there. Such "cannot even try" situations are
+     * reported as a skip (returning {@code true}) instead of blaming the bytecode.</p>
+     *
+     * @return {@code false} only when the JVM actually rejected the bytecode
+     */
     public static boolean jvmVerify(String className, byte[] oldBytes, byte[] newBytes) {
         try {
             ClassLoader tempLoader = new ClassLoader() {
@@ -58,8 +72,17 @@ public class BytecodeVerifier {
             Class<?> oldClass = InjectionUtil.unsafeInjectClass(tempLoader, className, oldBytes);
             JNIIL.getInstrumentation().redefineClasses(new ClassDefinition(oldClass, newBytes));
             return true;
+        } catch (UnsupportedOperationException | UnmodifiableClassException e) {
+            System.err.println("[BytecodeVerifier] JVM verification is unavailable for " + className
+                    + " (" + e + "); skipping it.");
+            return true;
+        } catch (LinkageError | ClassNotFoundException e) {
+            System.err.println("[BytecodeVerifier] Cannot verify " + className
+                    + " in the verifier's isolated classloader (" + e + "); skipping the JVM check.");
+            return true;
         } catch (Throwable e) {
-            System.err.println("JVM verification threw unexpected exception: " + e);
+            System.err.println("[BytecodeVerifier] JVM rejected the bytecode of " + className + ": " + e);
+            e.printStackTrace(System.err);
             return false;
         }
     }

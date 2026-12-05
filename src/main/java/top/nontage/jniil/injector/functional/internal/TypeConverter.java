@@ -19,39 +19,105 @@ public class TypeConverter {
 
         switch (varType.getSort()) {
             case Type.BOOLEAN:
-                list.add(new VarInsnNode(Opcodes.ILOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false));
-                break;
             case Type.BYTE:
-                list.add(new VarInsnNode(Opcodes.ILOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", false));
-                break;
             case Type.CHAR:
-                list.add(new VarInsnNode(Opcodes.ILOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", false));
-                break;
             case Type.SHORT:
-                list.add(new VarInsnNode(Opcodes.ILOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", false));
-                break;
             case Type.INT:
                 list.add(new VarInsnNode(Opcodes.ILOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false));
                 break;
             case Type.LONG:
                 list.add(new VarInsnNode(Opcodes.LLOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false));
                 break;
             case Type.FLOAT:
                 list.add(new VarInsnNode(Opcodes.FLOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false));
                 break;
             case Type.DOUBLE:
                 list.add(new VarInsnNode(Opcodes.DLOAD, slot));
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false));
                 break;
             default:
                 list.add(new VarInsnNode(Opcodes.ALOAD, slot));
+                break;
+        }
+        box(list, varType);
+    }
+
+    /**
+     * Boxes the primitive value on top of the stack (no-op for reference types).
+     */
+    public static void box(InsnList list, Type type) {
+        switch (type.getSort()) {
+            case Type.BOOLEAN:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false));
+                break;
+            case Type.BYTE:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", false));
+                break;
+            case Type.CHAR:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", false));
+                break;
+            case Type.SHORT:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", false));
+                break;
+            case Type.INT:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false));
+                break;
+            case Type.LONG:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false));
+                break;
+            case Type.FLOAT:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false));
+                break;
+            case Type.DOUBLE:
+                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false));
+                break;
+            default:
+                // already a reference type
+                break;
+        }
+    }
+
+    /**
+     * Unboxes/casts the object on top of the stack to {@code type} (leaves exactly one value).
+     */
+    public static void unbox(InsnList list, Type type) {
+        switch (type.getSort()) {
+            case Type.BOOLEAN:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Boolean"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false));
+                break;
+            case Type.BYTE:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Byte"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Byte", "byteValue", "()B", false));
+                break;
+            case Type.CHAR:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Character"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Character", "charValue", "()C", false));
+                break;
+            case Type.SHORT:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Short"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Short", "shortValue", "()S", false));
+                break;
+            case Type.INT:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I", false));
+                break;
+            case Type.LONG:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "longValue", "()J", false));
+                break;
+            case Type.FLOAT:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "floatValue", "()F", false));
+                break;
+            case Type.DOUBLE:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
+                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "doubleValue", "()D", false));
+                break;
+            case Type.ARRAY:
+            case Type.OBJECT:
+                list.add(new TypeInsnNode(Opcodes.CHECKCAST, type.getInternalName()));
+                break;
+            default:
                 break;
         }
     }

@@ -172,7 +172,7 @@ public class MethodInfoCodeGenerator {
             list.add(new VarInsnNode(Opcodes.ALOAD, arrayVar));
             list.add(loadIntConst(i));
             list.add(new VarInsnNode(argTypes[i].getOpcode(Opcodes.ILOAD), argSlots[i]));
-            boxIfPrimitive(list, argTypes[i]);
+            TypeConverter.box(list, argTypes[i]);
             list.add(new InsnNode(Opcodes.AASTORE));
         }
 
@@ -259,37 +259,6 @@ public class MethodInfoCodeGenerator {
 
     private static AbstractInsnNode loadIntConst(int value) {
         return TypeConverter.loadIntConst(value);
-    }
-
-    private static void boxIfPrimitive(InsnList list, Type t) {
-        switch (t.getSort()) {
-            case Type.BOOLEAN:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false));
-                break;
-            case Type.BYTE:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", false));
-                break;
-            case Type.CHAR:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", false));
-                break;
-            case Type.SHORT:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", false));
-                break;
-            case Type.INT:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false));
-                break;
-            case Type.LONG:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false));
-                break;
-            case Type.FLOAT:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false));
-                break;
-            case Type.DOUBLE:
-                list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false));
-                break;
-            default:
-                break;
-        }
     }
 
     private static void unboxAndPush(InsnList list, Type type) {
@@ -511,7 +480,8 @@ public class MethodInfoCodeGenerator {
                     "(I)Ljava/lang/Object;",
                     false
             ));
-            unboxAndStoreToLocal(list, argTypes[i], localIndex);
+            TypeConverter.unbox(list, argTypes[i]);
+            list.add(new VarInsnNode(argTypes[i].getOpcode(Opcodes.ISTORE), localIndex));
             localIndex += argTypes[i].getSize();
         }
     }
@@ -545,7 +515,8 @@ public class MethodInfoCodeGenerator {
                     );
                 }
 
-                unboxAndStoreToLocal(list, varType, slot);
+                TypeConverter.unbox(list, varType);
+                list.add(new VarInsnNode(varType.getOpcode(Opcodes.ISTORE), slot));
             } else {
                 Map<String, Integer> localVarSlots = getLocalVarSlots();
                 Map<String, Type> localVarTypes = getLocalVarTypes();
@@ -562,7 +533,8 @@ public class MethodInfoCodeGenerator {
                         "(Ljava/lang/String;)Ljava/lang/Object;",
                         false
                 ));
-                unboxAndStoreToLocal(list, varType, slot);
+                TypeConverter.unbox(list, varType);
+                list.add(new VarInsnNode(varType.getOpcode(Opcodes.ISTORE), slot));
             }
         }
     }
@@ -596,57 +568,6 @@ public class MethodInfoCodeGenerator {
         }
 
         list.add(notCancelled);
-    }
-
-    private void unboxAndStoreToLocal(InsnList list, Type type, int slot) {
-        switch (type.getSort()) {
-            case Type.BOOLEAN:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Boolean"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.BYTE:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Byte"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Byte", "byteValue", "()B", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.CHAR:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Character"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Character", "charValue", "()C", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.SHORT:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Short"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Short", "shortValue", "()S", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.INT:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I", false));
-                list.add(new VarInsnNode(Opcodes.ISTORE, slot));
-                break;
-            case Type.LONG:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "longValue", "()J", false));
-                list.add(new VarInsnNode(Opcodes.LSTORE, slot));
-                break;
-            case Type.FLOAT:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "floatValue", "()F", false));
-                list.add(new VarInsnNode(Opcodes.FSTORE, slot));
-                break;
-            case Type.DOUBLE:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/lang/Number"));
-                list.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/Number", "doubleValue", "()D", false));
-                list.add(new VarInsnNode(Opcodes.DSTORE, slot));
-                break;
-            case Type.ARRAY:
-            case Type.OBJECT:
-            default:
-                list.add(new TypeInsnNode(Opcodes.CHECKCAST, type.getInternalName()));
-                list.add(new VarInsnNode(Opcodes.ASTORE, slot));
-                break;
-        }
     }
 
     private void appendDefaultReturn(InsnList list) {

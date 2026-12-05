@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandleProxies;
 import java.lang.invoke.MethodHandles;
@@ -148,8 +149,17 @@ public class InjectionUtil {
         return getOriginalClassBytes(clazz.getName());
     }
 
-    // Return the class bytes in memory
+    /**
+     * Returns the class bytes the JVM currently holds for the given class.
+     *
+     * <p>Note: for a class JNIIL already instrumented this is <b>not</b> the pristine file on disk but
+     * the instrumented state (JNIIL's replay transformer answers the retransform request).</p>
+     *
+     * @throws ClassNotFoundException if the class is not loaded yet
+     * @throws IllegalStateException  if the JVM did not hand back any bytes
+     */
     public static byte[] getOriginalClassBytes(String targetClassName) throws Exception {
+        Instrumentation instrumentation = JNIIL.getInstrumentation();
         final byte[][] result = new byte[1][];
         ClassFileTransformer transformer = (loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
             if (className.equals(targetClassName.replace('.', '/'))) {
@@ -157,14 +167,27 @@ public class InjectionUtil {
             }
             return null;
         };
-        JNIIL.getInstrumentation().addTransformer(transformer, true);
-        for (Class<?> clazz : JNIIL.getInstrumentation().getAllLoadedClasses()) {
-            if (clazz.getName().equals(targetClassName)) {
-                JNIIL.getInstrumentation().retransformClasses(clazz);
-                break;
+
+        try {
+            instrumentation.addTransformer(transformer, true);
+            boolean retransformed = false;
+            for (Class<?> clazz : instrumentation.getAllLoadedClasses()) {
+                if (clazz.getName().equals(targetClassName)) {
+                    instrumentation.retransformClasses(clazz);
+                    retransformed = true;
+                    break;
+                }
             }
+            if (!retransformed) {
+                throw new ClassNotFoundException("Class is not loaded: " + targetClassName);
+            }
+        } finally {
+            instrumentation.removeTransformer(transformer);
         }
-        JNIIL.getInstrumentation().removeTransformer(transformer);
+
+        if (result[0] == null) {
+            throw new IllegalStateException("The JVM did not provide class bytes for " + targetClassName);
+        }
         return result[0];
     }
 

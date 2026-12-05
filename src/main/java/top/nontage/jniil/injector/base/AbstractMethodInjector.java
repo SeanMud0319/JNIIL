@@ -27,11 +27,23 @@ import java.lang.instrument.UnmodifiableClassException;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public abstract class AbstractMethodInjector {
 
     protected static final Instrumentation inst = JNIIL.getInstrumentation();
     protected static final Set<String> injectedClasses = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Guards the single replay transformer registration.
+     */
+    private static final AtomicBoolean replayTransformerRegistered = new AtomicBoolean(false);
+
+    /**
+     * Classes whose bytecode JNIIL itself produced. Only these are replayed when the JVM asks the
+     * transformers for class bytes again (see {@link #ensureReplayTransformer()}).
+     */
+    private static final Set<Class<?>> replayOwnedClasses = ConcurrentHashMap.newKeySet();
     protected static final Map<Class<?>, List<InjectionRecord>> injectionRecords = new ConcurrentHashMap<>();
 
     public abstract void inject(Object... injectable) throws Exception;
@@ -521,21 +533,55 @@ public abstract class AbstractMethodInjector {
     }
 
     protected void apply(Class<?> clazz, byte[] newBytecode, byte[] lastBytecode) throws UnmodifiableClassException {
-        ClassFileTransformer transformer = (loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
-            if (classBeingRedefined == clazz) {
-                if (JNIIL.isStoreRevertByteCode()) {
-                    List<InjectionRecord> history = injectionRecords.computeIfAbsent(clazz, k -> Collections.synchronizedList(new ArrayList<>()));
-                    int nextCount = history.size() + 1;
-                    InjectionRecord record = new InjectionRecord(clazz, lastBytecode, nextCount);
-                    history.add(record);
-                }
-                return newBytecode;
-            }
-            return null;
-        };
-        inst.addTransformer(transformer, true);
+        if (JNIIL.isStoreRevertByteCode()) {
+            List<InjectionRecord> history = injectionRecords.computeIfAbsent(clazz, k -> Collections.synchronizedList(new ArrayList<>()));
+            int nextCount = history.size() + 1;
+            InjectionRecord record = new InjectionRecord(clazz, lastBytecode, nextCount);
+            history.add(record);
+        }
+
+        ensureReplayTransformer();
+        // The replay transformer reads from this cache, so publish the new bytecode before retransforming.
+        replayOwnedClasses.add(clazz);
+        InjectionCacheProxy.put(clazz, newBytecode);
         inst.retransformClasses(clazz);
-        inst.removeTransformer(transformer);
+    }
+
+    /**
+     * Stops replaying JNIIL bytecode for a class (used when its injection is reverted).
+     *
+     * <p>After this call the class no longer participates in the replay transformer, so an external
+     * {@code retransformClasses()} will see the reverted bytes instead of re-applying the injection.</p>
+     */
+    public static void stopReplay(Class<?> clazz) {
+        replayOwnedClasses.remove(clazz);
+    }
+
+    /**
+     * Registers a single long-lived {@link ClassFileTransformer} that replays the latest bytecode
+     * JNIIL produced for every class it injected into.
+     *
+     * <p>{@code retransformClasses()} always starts from the <b>original</b> class bytes and then lets
+     * the retransform-capable transformers decide the final result. A transformer that is removed
+     * immediately after one injection therefore loses its work as soon as an unrelated library or
+     * agent retransforms the same class. Keeping exactly one transformer registered (instead of
+     * adding and removing a throwaway transformer per injection) makes JNIIL injections survive such
+     * external retransforms and stops leaking one transformer per call.</p>
+     *
+     * <p>The transformer is restricted to {@link #replayOwnedClasses}: classes injected by JNIIL
+     * itself. Anything else (for example {@code InvocationMonitor}, which computes its own bytecode
+     * from the current class bytes) is left untouched, because HotSpot also fires
+     * {@code ClassFileLoadHook} for {@code redefineClasses}, so replaying unrelated bytes there would
+     * silently undo another framework's redefinition.</p>
+     */
+    protected static void ensureReplayTransformer() {
+        if (!replayTransformerRegistered.compareAndSet(false, true)) return;
+        inst.addTransformer((loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
+            // classBeingRedefined == null means first load (not a retransform); nothing to replay.
+            if (classBeingRedefined == null) return null;
+            if (!replayOwnedClasses.contains(classBeingRedefined)) return null;
+            return InjectionCacheProxy.get(classBeingRedefined);
+        }, true);
     }
 
     protected TargetInfo extractTargetInfo(Injectable injectable, Method method) {

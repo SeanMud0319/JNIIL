@@ -1,6 +1,7 @@
 package top.nontage.jniil.injector.revert;
 
 import top.nontage.jniil.JNIIL;
+import top.nontage.jniil.injector.base.AbstractMethodInjector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 
 import java.lang.instrument.ClassFileTransformer;
@@ -65,6 +66,8 @@ public class InjectionReverter {
             inst.retransformClasses(clazz);
         } finally {
             inst.removeTransformer(transformer);
+            // Stop the replay transformer from re-applying the reverted injection on the next retransform.
+            AbstractMethodInjector.stopReplay(clazz);
         }
     }
 }

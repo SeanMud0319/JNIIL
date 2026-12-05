@@ -24,12 +24,61 @@ public class UnsafeUtil {
     private static final Class<?> VAR_HANDLE_CLASS;
     private static final MethodHandle FIND_VAR_HANDLE_MH;
     private static final MethodHandle FIND_STATIC_VAR_HANDLE_MH;
-    private static final Map<String, Object> VAR_HANDLE_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, MethodHandle> VAR_HANDLE_GET_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, MethodHandle> VAR_HANDLE_SET_CACHE = new ConcurrentHashMap<>();
+    private static final Map<FieldKey, Object> VAR_HANDLE_CACHE = new ConcurrentHashMap<>();
+    private static final Map<FieldKey, MethodHandle> VAR_HANDLE_GET_CACHE = new ConcurrentHashMap<>();
+    private static final Map<FieldKey, MethodHandle> VAR_HANDLE_SET_CACHE = new ConcurrentHashMap<>();
 
-    private static final Map<String, Field> FIELD_BYPASS_CACHE = new ConcurrentHashMap<>();
+    private static final Map<FieldKey, Field> FIELD_BYPASS_CACHE = new ConcurrentHashMap<>();
     private static final Object FILTER_MAP_LOCK = new Object();
+
+    /**
+     * Cache key for field lookups.
+     *
+     * <p>Keyed by the {@link Class} object instead of its name: two classloaders may define classes
+     * with the same binary name, and reusing a {@code Field} (with its memory offset) from the wrong
+     * one silently corrupts objects.</p>
+     */
+    private static final class FieldKey {
+        private final Class<?> owner;
+        private final String fieldName;
+        private final Class<?> fieldType;
+        private final boolean isStatic;
+
+        private FieldKey(Class<?> owner, String fieldName, Class<?> fieldType, boolean isStatic) {
+            this.owner = owner;
+            this.fieldName = fieldName;
+            this.fieldType = fieldType;
+            this.isStatic = isStatic;
+        }
+
+        static FieldKey of(Class<?> owner, String fieldName) {
+            return new FieldKey(owner, fieldName, null, false);
+        }
+
+        static FieldKey of(Class<?> owner, String fieldName, Class<?> fieldType, boolean isStatic) {
+            return new FieldKey(owner, fieldName, fieldType, isStatic);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof FieldKey)) return false;
+            FieldKey that = (FieldKey) other;
+            return owner == that.owner
+                    && isStatic == that.isStatic
+                    && fieldType == that.fieldType
+                    && fieldName.equals(that.fieldName);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = System.identityHashCode(owner);
+            result = 31 * result + fieldName.hashCode();
+            result = 31 * result + (fieldType == null ? 0 : System.identityHashCode(fieldType));
+            result = 31 * result + (isStatic ? 1 : 0);
+            return result;
+        }
+    }
 
     static {
         ALL_MEMBERS.add("*");
@@ -105,7 +154,7 @@ public class UnsafeUtil {
      */
     @SuppressWarnings("unused")
     public static <T> T forceGetSlow(Class<?> c, String name, Object obj) {
-        String cacheKey = c.getName() + "#" + name;
+        FieldKey cacheKey = FieldKey.of(c, name);
         Field field = FIELD_BYPASS_CACHE.get(cacheKey);
 
         if (field == null) {
@@ -121,7 +170,7 @@ public class UnsafeUtil {
      */
     @SuppressWarnings("unused")
     public static void forceSetSlow(Class<?> c, String name, Object obj, Object value) {
-        String cacheKey = c.getName() + "#" + name;
+        FieldKey cacheKey = FieldKey.of(c, name);
         Field field = FIELD_BYPASS_CACHE.get(cacheKey);
 
         if (field == null) {
@@ -214,7 +263,7 @@ public class UnsafeUtil {
 
     @SuppressWarnings("unused")
     public static Object forceGetUnsafeSlow(Class<?> c, String name, Object obj) {
-        String cacheKey = c.getName() + "#" + name;
+        FieldKey cacheKey = FieldKey.of(c, name);
         Field field = FIELD_BYPASS_CACHE.get(cacheKey);
 
         if (field == null) {
@@ -227,7 +276,7 @@ public class UnsafeUtil {
 
     @SuppressWarnings("unused")
     public static void forceSetUnsafeSlow(Class<?> c, String name, Object obj, Object value) {
-        String cacheKey = c.getName() + "#" + name;
+        FieldKey cacheKey = FieldKey.of(c, name);
         Field field = FIELD_BYPASS_CACHE.get(cacheKey);
 
         if (field == null) {
@@ -246,7 +295,7 @@ public class UnsafeUtil {
         try {
             Class<?> clazz = (instanceOrClass instanceof Class) ? (Class<?>) instanceOrClass : instanceOrClass.getClass();
             boolean isStatic = instanceOrClass instanceof Class;
-            String cacheKey = clazz.getName() + "#" + fieldName + "#" + fieldType.getName() + "#" + isStatic;
+            FieldKey cacheKey = FieldKey.of(clazz, fieldName, fieldType, isStatic);
 
             MethodHandle setMH = VAR_HANDLE_SET_CACHE.get(cacheKey);
             if (setMH == null) {
@@ -291,7 +340,7 @@ public class UnsafeUtil {
         try {
             Class<?> clazz = (instanceOrClass instanceof Class) ? (Class<?>) instanceOrClass : instanceOrClass.getClass();
             boolean isStatic = instanceOrClass instanceof Class;
-            String cacheKey = clazz.getName() + "#" + fieldName + "#" + fieldType.getName() + "#" + isStatic;
+            FieldKey cacheKey = FieldKey.of(clazz, fieldName, fieldType, isStatic);
 
             MethodHandle getMH = VAR_HANDLE_GET_CACHE.get(cacheKey);
             if (getMH == null) {

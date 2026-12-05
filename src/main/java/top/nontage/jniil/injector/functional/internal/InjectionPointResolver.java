@@ -82,21 +82,29 @@ public class InjectionPointResolver {
     }
 
     private void insertAfter(InsnList toInsert) {
-        AbstractInsnNode lastReturn = null;
-        for (AbstractInsnNode insn = targetMethod.instructions.getLast();
-             insn != null; insn = insn.getPrevious()) {
+        List<AbstractInsnNode> returns = resolveReturnAnchors();
+        if (returns.isEmpty()) {
+            targetMethod.instructions.add(toInsert);
+        } else {
+            targetMethod.instructions.insertBefore(returns.get(returns.size() - 1), toInsert);
+        }
+    }
+
+    /**
+     * All return instructions of the target method (exits), in instruction order.
+     *
+     * <p>Required by {@code @After}, which has to run on every exit path including early returns.</p>
+     */
+    public List<AbstractInsnNode> resolveReturnAnchors() {
+        List<AbstractInsnNode> returns = new ArrayList<>();
+        for (AbstractInsnNode insn = targetMethod.instructions.getFirst();
+             insn != null; insn = insn.getNext()) {
             int opcode = insn.getOpcode();
             if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN) {
-                lastReturn = insn;
-                break;
+                returns.add(insn);
             }
         }
-
-        if (lastReturn != null) {
-            targetMethod.instructions.insertBefore(lastReturn, toInsert);
-        } else {
-            targetMethod.instructions.add(toInsert);
-        }
+        return returns;
     }
 
     private void insertAtLine(int line, InsnList toInsert) {

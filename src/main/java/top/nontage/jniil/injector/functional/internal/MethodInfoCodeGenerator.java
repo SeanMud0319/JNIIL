@@ -46,6 +46,32 @@ public class MethodInfoCodeGenerator {
         return list;
     }
 
+    /**
+     * Code for an {@code @After} hook that is installed immediately before one return instruction.
+     *
+     * <p>A pending return value cannot stay on the operand stack while the hook runs, so it is moved
+     * into a fresh local slot first and pushed back afterwards for the original return instruction to
+     * consume. A cancelled hook returns early with its own value and never reaches the reload.</p>
+     */
+    public InsnList generateForReturn() {
+        Type returnType = Type.getReturnType(targetMethod.desc);
+        InsnList list = new InsnList();
+
+        int valueSlot = -1;
+        if (returnType.getSort() != Type.VOID) {
+            valueSlot = targetMethod.maxLocals;
+            targetMethod.maxLocals += returnType.getSize();
+            list.add(new VarInsnNode(returnType.getOpcode(Opcodes.ISTORE), valueSlot));
+        }
+
+        list.add(generate());
+
+        if (valueSlot >= 0) {
+            list.add(new VarInsnNode(returnType.getOpcode(Opcodes.ILOAD), valueSlot));
+        }
+        return list;
+    }
+
     public InsnList generateInvokeRedirectCode(MethodInsnNode anchor, Method injectionMethod) {
         int opcode = anchor.getOpcode();
         boolean isStaticInvoke = (opcode == Opcodes.INVOKESTATIC);

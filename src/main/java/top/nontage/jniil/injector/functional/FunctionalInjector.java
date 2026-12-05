@@ -2,6 +2,7 @@ package top.nontage.jniil.injector.functional;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.MethodInsnNode;
@@ -121,6 +122,12 @@ public class FunctionalInjector extends AbstractMethodInjector {
                 MethodInsnNode anchor = resolver.resolveInvokeRedirectAnchor();
                 InsnList injectedCode = generator.generateInvokeRedirectCode(anchor, method);
                 resolver.replaceInvokeRedirectAnchor(anchor, injectedCode);
+            } else if (resolver.getType() == InjectionPointResolver.InjectionType.AFTER) {
+                // @After must run on every exit path, not only on the last return instruction.
+                List<AbstractInsnNode> returnAnchors = resolver.resolveReturnAnchors();
+                for (AbstractInsnNode returnAnchor : returnAnchors) {
+                    targetMethod.instructions.insertBefore(returnAnchor, generator.generateForReturn());
+                }
             } else {
                 InsnList injectedCode = generator.generate();
                 resolver.inject(injectedCode);

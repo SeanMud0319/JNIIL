@@ -50,7 +50,9 @@ public class LocalVariableValidator {
                 // @Before: only method parameters exist at method entry. Their LVT range does not
                 // start at a placeholder label, so the old "start == null" check could never be true.
                 if (line == -1) return isMethodParameter(lv.index);
-                if (line == Integer.MAX_VALUE) return true;
+                // @After runs before *every* return: the variable must be live on all exit paths,
+                // otherwise the generated capture would read an uninitialized slot (VerifyError).
+                if (line == Integer.MAX_VALUE) return isLiveOnAllExits(lv);
 
                 int startLine = getLineNumberOfLabel(lv.start);
                 int endLine = getLineNumberOfLabel(lv.end);
@@ -70,6 +72,34 @@ public class LocalVariableValidator {
             current += paramType.getSize();
         }
         return false;
+    }
+
+    /**
+     * @return true if {@code lv} is in scope at every return instruction of the method
+     */
+    private boolean isLiveOnAllExits(LocalVariableNode lv) {
+        if (lv.start == null || lv.end == null) return false;
+
+        AbstractInsnNode[] insns = method.instructions.toArray();
+        int start = indexOf(insns, lv.start);
+        int end = indexOf(insns, lv.end);
+        if (start < 0 || end < 0) return false;
+
+        boolean sawExit = false;
+        for (int i = 0; i < insns.length; i++) {
+            int opcode = insns[i].getOpcode();
+            if (opcode < Opcodes.IRETURN || opcode > Opcodes.RETURN) continue;
+            sawExit = true;
+            if (i < start || i >= end) return false;
+        }
+        return sawExit;
+    }
+
+    private int indexOf(AbstractInsnNode[] insns, AbstractInsnNode node) {
+        for (int i = 0; i < insns.length; i++) {
+            if (insns[i] == node) return i;
+        }
+        return -1;
     }
 
     private int getLineNumberOfLabel(LabelNode label) {
@@ -127,9 +157,16 @@ public class LocalVariableValidator {
         }
 
         if (!notInScope.isEmpty()) {
-            sb.append("\n Variables not in scope:\n");
-            for (String name : notInScope) sb.append("   • ").append(name).append("\n");
-            sb.append("\n Move @At to a line AFTER the variable is defined\n");
+            if (injectionLine == Integer.MAX_VALUE) {
+                sb.append("\n Variables that are not in scope on every exit path:\n");
+                for (String name : notInScope) sb.append("   • ").append(name).append("\n");
+                sb.append("\n @After runs before every return, so a captured variable must be live on all of them.\n")
+                        .append(" Capture a method parameter instead, or use @At(line = ...) for this variable.\n");
+            } else {
+                sb.append("\n Variables not in scope:\n");
+                for (String name : notInScope) sb.append("   • ").append(name).append("\n");
+                sb.append("\n Move @At to a line AFTER the variable is defined\n");
+            }
         }
 
         sb.append("\n Available locals:\n");

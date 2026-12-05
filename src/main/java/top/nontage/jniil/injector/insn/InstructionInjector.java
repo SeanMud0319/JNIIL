@@ -32,18 +32,6 @@ public class InstructionInjector extends AbstractMethodInjector {
     }
 
     // You can see there's many things similar to FunctionalInjector, but in runtime, there are in different classloader so we can't direct access their member
-    private static class CachedClass {
-        final ClassNode node;
-        final byte[] bytecode;
-        final ClassReader reader;
-
-        CachedClass(ClassNode node, byte[] bytecode, ClassReader reader) {
-            this.node = node;
-            this.bytecode = bytecode;
-            this.reader = reader;
-        }
-    }
-
     @Override
     public void inject(Object... injectable) throws Exception {
         for (Object i : injectable) this.inject(i);
@@ -67,7 +55,7 @@ public class InstructionInjector extends AbstractMethodInjector {
         ClassLoader loader = getTargetLoader(info).unwrap();
         Class<?> targetClass = Class.forName(info.typeName, true, loader);
 
-        InstructionInjector.CachedClass cached = getCachedClass(info.typeName, targetClass);
+        CachedClass cached = getCachedClass(info.typeName, targetClass);
         ClassNode cn = cached.node;
         ClassReader cr = cached.reader;
         byte[] baseBytecode = cached.bytecode;
@@ -140,31 +128,6 @@ public class InstructionInjector extends AbstractMethodInjector {
         InjectionCacheProxy.put(targetClass, finalBytecode);
         InjectionCacheProxy.put(targetClass, cn);
 
-    }
-
-    private InstructionInjector.CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
-        ClassNode cachedNode = InjectionCacheProxy.getNode(targetClass);
-        byte[] cachedBytecode = InjectionCacheProxy.contains(targetClass) ? InjectionCacheProxy.get(targetClass) : null;
-
-        if (cachedNode == null && cachedBytecode != null) {
-            ClassReader cr = new ClassReader(cachedBytecode);
-            ClassNode cn = new ClassNode();
-            cr.accept(cn, ClassReader.EXPAND_FRAMES);
-            InjectionCacheProxy.put(targetClass, cn);
-            return new InstructionInjector.CachedClass(cn, cachedBytecode, cr);
-        }
-
-        if (cachedNode != null && cachedBytecode != null) {
-            ClassReader reader = new ClassReader(cachedBytecode);
-            return new InstructionInjector.CachedClass(cachedNode, cachedBytecode, reader);
-        }
-
-        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
-        ClassReader cr = new ClassReader(originalBytecode);
-        ClassNode cn = new ClassNode();
-        cr.accept(cn, ClassReader.EXPAND_FRAMES);
-
-        return new InstructionInjector.CachedClass(cn, originalBytecode, cr);
     }
 
     public static AbstractInsnNode findAnchorByAt(MethodNode mn, At at) {

@@ -4,6 +4,7 @@ import javassist.*;
 import javassist.expr.ExprEditor;
 import javassist.expr.MethodCall;
 import org.objectweb.asm.*;
+import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.util.Printer;
 import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.annotations.*;
@@ -52,6 +53,54 @@ public abstract class AbstractMethodInjector {
     private static final Map<String, JarFileClassPath> jarClassPaths = new ConcurrentHashMap<>();
 
     public abstract void inject(Object... injectable) throws Exception;
+
+    /**
+     * A {@link ClassNode} plus the bytecode it was parsed from.
+     *
+     * <p>Shared by the ASM based injectors so the cache handling lives in exactly one place.</p>
+     */
+    protected static class CachedClass {
+        public final ClassNode node;
+        public final byte[] bytecode;
+        public final ClassReader reader;
+
+        protected CachedClass(ClassNode node, byte[] bytecode, ClassReader reader) {
+            this.node = node;
+            this.bytecode = bytecode;
+            this.reader = reader;
+        }
+    }
+
+    /**
+     * Returns the class the next injection has to build on: the bytecode JNIIL cached for it, or the
+     * class as it currently exists.
+     *
+     * @param typeName    binary name of the target class
+     * @param targetClass the loaded target class (cache key)
+     */
+    protected static CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
+        ClassNode cachedNode = InjectionCacheProxy.getNode(targetClass);
+        byte[] cachedBytecode = InjectionCacheProxy.contains(targetClass) ? InjectionCacheProxy.get(targetClass) : null;
+
+        if (cachedNode == null && cachedBytecode != null) {
+            ClassReader cr = new ClassReader(cachedBytecode);
+            ClassNode cn = new ClassNode();
+            cr.accept(cn, ClassReader.EXPAND_FRAMES);
+            InjectionCacheProxy.put(targetClass, cn);
+            return new CachedClass(cn, cachedBytecode, cr);
+        }
+
+        if (cachedNode != null && cachedBytecode != null) {
+            ClassReader reader = new ClassReader(cachedBytecode);
+            return new CachedClass(cachedNode, cachedBytecode, reader);
+        }
+
+        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
+        ClassReader cr = new ClassReader(originalBytecode);
+        ClassNode cn = new ClassNode();
+        cr.accept(cn, ClassReader.EXPAND_FRAMES);
+        return new CachedClass(cn, originalBytecode, cr);
+    }
 
     public static class TargetInfo {
         public String typeName;

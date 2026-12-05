@@ -29,18 +29,6 @@ import java.util.List;
 
 public class FunctionalInjector extends AbstractMethodInjector {
 
-    private static class CachedClass {
-        final ClassNode node;
-        final byte[] bytecode;
-        final ClassReader reader;
-
-        CachedClass(ClassNode node, byte[] bytecode, ClassReader reader) {
-            this.node = node;
-            this.bytecode = bytecode;
-            this.reader = reader;
-        }
-    }
-
     @Override
     public void inject(Object... injectable) throws Exception {
         for (Object i : injectable) this.inject(i);
@@ -146,31 +134,6 @@ public class FunctionalInjector extends AbstractMethodInjector {
             InjectionCacheProxy.put(targetClass, cn);
 
         }
-    }
-
-    private CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
-        ClassNode cachedNode = InjectionCacheProxy.getNode(targetClass);
-        byte[] cachedBytecode = InjectionCacheProxy.contains(targetClass) ? InjectionCacheProxy.get(targetClass) : null;
-
-        if (cachedNode == null && cachedBytecode != null) {
-            ClassReader cr = new ClassReader(cachedBytecode);
-            ClassNode cn = new ClassNode();
-            cr.accept(cn, ClassReader.EXPAND_FRAMES);
-            InjectionCacheProxy.put(targetClass, cn);
-            return new CachedClass(cn, cachedBytecode, cr);
-        }
-
-        if (cachedNode != null && cachedBytecode != null) {
-            ClassReader reader = new ClassReader(cachedBytecode);
-            return new CachedClass(cachedNode, cachedBytecode, reader);
-        }
-
-        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
-        ClassReader cr = new ClassReader(originalBytecode);
-        ClassNode cn = new ClassNode();
-        cr.accept(cn, ClassReader.EXPAND_FRAMES);
-
-        return new CachedClass(cn, originalBytecode, cr);
     }
 
     private byte[] generateBytecode(ClassNode cn, ClassReader cr, String typeName, byte[] originalBytecode, ClassLoader targetLoader) throws BytecodeVerifyException {

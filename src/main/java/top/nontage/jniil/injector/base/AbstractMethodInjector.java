@@ -46,6 +46,11 @@ public abstract class AbstractMethodInjector {
     private static final Set<Class<?>> replayOwnedClasses = ConcurrentHashMap.newKeySet();
     protected static final Map<Class<?>, List<InjectionRecord>> injectionRecords = new ConcurrentHashMap<>();
 
+    /**
+     * Open jar class paths, shared per file so repeated injections do not leak file descriptors.
+     */
+    private static final Map<String, JarFileClassPath> jarClassPaths = new ConcurrentHashMap<>();
+
     public abstract void inject(Object... injectable) throws Exception;
 
     public static class TargetInfo {
@@ -149,7 +154,7 @@ public abstract class AbstractMethodInjector {
 
         if (info.appendJarLoader != null) {
             for (String f : info.appendJarLoader) {
-                if (!f.isEmpty()) pool.insertClassPath(new JarFileClassPath(new File(f)));
+                if (!f.isEmpty()) pool.insertClassPath(jarClassPath(new File(f)));
             }
         }
 
@@ -615,6 +620,26 @@ public abstract class AbstractMethodInjector {
             if (!replayOwnedClasses.contains(classBeingRedefined)) return null;
             return InjectionCacheProxy.get(classBeingRedefined);
         }, true);
+    }
+
+    /**
+     * Returns a shared {@link JarFileClassPath} per jar file.
+     *
+     * <p>Creating a new one per injection would leak one open jar file (and lock the jar on Windows)
+     * for every call.</p>
+     */
+    private static JarFileClassPath jarClassPath(File jar) throws Exception {
+        JarFileClassPath cached = jarClassPaths.get(jar.getAbsolutePath());
+        if (cached != null) return cached;
+
+        synchronized (jarClassPaths) {
+            cached = jarClassPaths.get(jar.getAbsolutePath());
+            if (cached == null) {
+                cached = new JarFileClassPath(jar);
+                jarClassPaths.put(jar.getAbsolutePath(), cached);
+            }
+            return cached;
+        }
     }
 
     protected TargetInfo extractTargetInfo(Injectable injectable, Method method) {

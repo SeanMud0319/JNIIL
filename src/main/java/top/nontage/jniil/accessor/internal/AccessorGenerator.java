@@ -289,6 +289,22 @@ public class AccessorGenerator {
         mv.visitEnd();
     }
 
+    /**
+     * Computes the local-variable slot of each interface parameter (receiver occupies slot 0).
+     *
+     * <p>{@code long}/{@code double} take two slots, so a plain {@code i + 1} reads the wrong slots for
+     * every parameter that follows them.</p>
+     */
+    private static int[] parameterSlots(Class<?>[] parameterTypes) {
+        int[] slots = new int[parameterTypes.length];
+        int slot = 1;
+        for (int i = 0; i < parameterTypes.length; i++) {
+            slots[i] = slot;
+            slot += Type.getType(parameterTypes[i]).getSize();
+        }
+        return slots;
+    }
+
     private static void generateInvokerMethod(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> targetClass, Method method, Invoker invoker) throws NoSuchMethodException {
         String targetMethodName = invoker.value().isEmpty() ? inferInvokerMethodName(method) : invoker.value();
         boolean targetIsStatic = invoker.isStatic();
@@ -303,9 +319,12 @@ public class AccessorGenerator {
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, method.getName(), Type.getMethodDescriptor(method), null, getExceptions(method));
         mv.visitCode();
 
+        // Argument slots are not simply index + 1: long/double occupy two slots.
+        int[] paramSlots = parameterSlots(interfaceParams);
+
         if (targetIsStatic) {
             for (int i = 0; i < interfaceParams.length; i++) {
-                mv.visitVarInsn(loadOpcode(interfaceParams[i]), i + 1);
+                mv.visitVarInsn(loadOpcode(interfaceParams[i]), paramSlots[i]);
                 if (interfaceParams[i] == Object.class && targetParamTypes[i] != Object.class) {
                     if (targetParamTypes[i].isPrimitive()) {
                         unboxPrimitive(mv, targetParamTypes[i]);
@@ -320,7 +339,7 @@ public class AccessorGenerator {
             mv.visitVarInsn(Opcodes.ALOAD, 0);
             mv.visitFieldInsn(Opcodes.GETFIELD, targetClassPath, "target", "L" + targetInternalName + ";");
             for (int i = 0; i < interfaceParams.length; i++) {
-                mv.visitVarInsn(loadOpcode(interfaceParams[i]), i + 1);
+                mv.visitVarInsn(loadOpcode(interfaceParams[i]), paramSlots[i]);
                 if (interfaceParams[i] == Object.class && targetParamTypes[i] != Object.class) {
                     if (targetParamTypes[i].isPrimitive()) {
                         unboxPrimitive(mv, targetParamTypes[i]);

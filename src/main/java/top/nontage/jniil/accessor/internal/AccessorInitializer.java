@@ -174,24 +174,7 @@ public class AccessorInitializer {
         @At(opcode = ALOAD, identifier = "0")
         @Override
         public InsnList apply(InsnContext ctx, InsnList insns) {
-            InsnList inst = new InsnList();
-            LabelNode notFound = new LabelNode();
-
-            inst.add(new VarInsnNode(ALOAD, 1));
-            inst.add(new InsnNode(DUP));
-            inst.add(new LdcInsnNode("$$ImplByJNIIL$$"));
-            inst.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "contains",
-                    "(Ljava/lang/CharSequence;)Z", false));
-            inst.add(new JumpInsnNode(IFEQ, notFound));
-            inst.add(new MethodInsnNode(INVOKESTATIC,
-                    "top/nontage/jniil/accessor/AccessorRegistry",
-                    "find", "(Ljava/lang/String;)Ljava/lang/Class;", false));
-            inst.add(new InsnNode(DUP));
-            inst.add(new JumpInsnNode(IFNULL, notFound));
-            inst.add(new InsnNode(ARETURN));
-            inst.add(notFound);
-            inst.add(new InsnNode(POP));
-            return inst;
+            return loadClassHook();
         }
     }
 
@@ -205,26 +188,32 @@ public class AccessorInitializer {
         @At(opcode = ALOAD, identifier = "0")
         @Override
         public InsnList apply(InsnContext ctx, InsnList insns) {
-            InsnList inst = new InsnList();
-            LabelNode notFound = new LabelNode();
-
-            inst.add(new VarInsnNode(ALOAD, 1));
-            inst.add(new InsnNode(DUP));
-            inst.add(new LdcInsnNode("$$ImplByJNIIL$$"));
-            inst.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "contains",
-                    "(Ljava/lang/CharSequence;)Z", false));
-            inst.add(new JumpInsnNode(IFEQ, notFound));
-            inst.add(new MethodInsnNode(INVOKESTATIC,
-                    "top/nontage/jniil/accessor/AccessorRegistry",
-                    "find", "(Ljava/lang/String;)Ljava/lang/Class;", false));
-            inst.add(new InsnNode(DUP));
-            inst.add(new JumpInsnNode(IFNULL, notFound));
-            inst.add(new InsnNode(ARETURN));
-            inst.add(notFound);
-            inst.add(new InsnNode(POP));
-
-            return inst;
+            return loadClassHook();
         }
+    }
+
+    /**
+     * Code shared by the two loadClass hooks: answer "$$ImplByJNIIL$$" lookups from the registry.
+     */
+    private static InsnList loadClassHook() {
+        InsnList inst = new InsnList();
+        LabelNode notFound = new LabelNode();
+
+        inst.add(new VarInsnNode(ALOAD, 1));
+        inst.add(new InsnNode(DUP));
+        inst.add(new LdcInsnNode("$$ImplByJNIIL$$"));
+        inst.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "contains",
+                "(Ljava/lang/CharSequence;)Z", false));
+        inst.add(new JumpInsnNode(IFEQ, notFound));
+        inst.add(new MethodInsnNode(INVOKESTATIC,
+                "top/nontage/jniil/accessor/AccessorRegistry",
+                "find", "(Ljava/lang/String;)Ljava/lang/Class;", false));
+        inst.add(new InsnNode(DUP));
+        inst.add(new JumpInsnNode(IFNULL, notFound));
+        inst.add(new InsnNode(ARETURN));
+        inst.add(notFound);
+        inst.add(new InsnNode(POP));
+        return inst;
     }
 
     private static class DefineClassPatch implements InsnInjectable {

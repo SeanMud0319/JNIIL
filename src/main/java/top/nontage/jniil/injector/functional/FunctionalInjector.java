@@ -59,14 +59,15 @@ public class FunctionalInjector extends AbstractMethodInjector {
 
             TargetInfo info = extractTargetInfo(funInjectable, method);
             ClassLoader loader = getTargetLoader(info).unwarp();
-            Class<?> targetClass = Class.forName(info.typeName, true, loader);
+            // false: resolving a target must not run its static initializer before we instrument it.
+            Class<?> targetClass = Class.forName(info.typeName, false, loader);
 
             if (JNIIL.isFunctionalVerifyToggle()) {
                 isClassLoaderCompatible(injectableInstance.getClass(), targetClass);
             }
 
             if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(Class.forName(info.typeName), false);
+                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
                 if (modified != null && modified.length > 0) {
                     InjectionCacheProxy.put(targetClass.getName(), modified);
                 }

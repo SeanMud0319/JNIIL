@@ -161,7 +161,8 @@ public abstract class AbstractMethodInjector {
 
         Class<?> targetClass;
         try {
-            targetClass = Class.forName(info.typeName, true, loader);
+            // false: resolving a target must not run its static initializer before we instrument it.
+            targetClass = Class.forName(info.typeName, false, loader);
         } catch (ClassNotFoundException e) {
             throw new InjectionException("Target class not found: " + info.typeName, e);
         }
@@ -185,7 +186,7 @@ public abstract class AbstractMethodInjector {
         if (ctClass.isFrozen()) ctClass.defrost();
 
         if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-            byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(Class.forName(info.typeName), false);
+            byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
             if (modified != null && modified.length > 0) {
                 ctClass.defrost();
                 ctClass = pool.makeClass(new ByteArrayInputStream(modified));

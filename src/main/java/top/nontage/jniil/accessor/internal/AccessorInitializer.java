@@ -34,8 +34,11 @@ import static org.objectweb.asm.Opcodes.*;
  * </ul>
  */
 public class AccessorInitializer {
-    private static boolean initialize = false;
-    private static Class<?> accessorRegistry;
+    private static final String REGISTRY_CLASS_NAME = "top.nontage.jniil.accessor.AccessorRegistry";
+
+    private static volatile boolean initialize = false;
+    private static volatile Class<?> accessorRegistry;
+    private static volatile Throwable initFailure;
 
     private static final boolean IS_JAVA_8;
 
@@ -49,29 +52,57 @@ public class AccessorInitializer {
         IS_JAVA_8 = is8;
     }
 
+    /**
+     * Defines the shared registry and installs the ClassLoader hooks, exactly once.
+     *
+     * <p>Guarded so that two threads cannot define the same registry class (which would fail with a
+     * {@code LinkageError}) and so a failed attempt is reported consistently instead of leaving a
+     * half-initialized state behind.</p>
+     */
     public static void init() {
         if (initialize) return;
-        initialize = true;
-        try {
-            accessorRegistry = InjectionUtil.findClassAcrossClassLoaders("top.nontage.jniil.accessor.AccessorRegistry");
-        } catch (ClassNotFoundException ignored) {
-            try {
-                accessorRegistry = UnsafeUtil.defineClass("top.nontage.jniil.accessor.AccessorRegistry", null, generateRegistryBytecode());
-                boolean verify = JNIIL.isJvmVerifyToggle();
-                try {
-                    if (verify) JNIIL.setJvmVerifyToggle(false);
-                    new InstructionInjector().inject(new DefineClassPatch());
-                    if (IS_JAVA_8) {
-                        new InstructionInjector().inject(new DelegatingClassLoaderPatch());
-                    } else {
-                        new InstructionInjector().inject(new BuiltinClassLoaderPatch());
-                    }
-                } finally {
-                    if (verify) JNIIL.setJvmVerifyToggle(true);
-                }
-            } catch (Exception e) {
-                throw new RuntimeException("Failed to initialize AccessorRegistry", e);
+
+        synchronized (AccessorInitializer.class) {
+            if (initialize) return;
+            if (initFailure != null) {
+                throw new IllegalStateException("Accessor initialization already failed", initFailure);
             }
+
+            try {
+                Class<?> existing = findExistingRegistry();
+                if (existing == null) {
+                    existing = UnsafeUtil.defineClass(REGISTRY_CLASS_NAME, null, generateRegistryBytecode());
+                    installClassLoaderHooks();
+                }
+                accessorRegistry = existing;
+                initialize = true;
+            } catch (Throwable t) {
+                initFailure = t;
+                throw new IllegalStateException("Failed to initialize AccessorRegistry", t);
+            }
+        }
+    }
+
+    private static Class<?> findExistingRegistry() {
+        try {
+            return InjectionUtil.findClassAcrossClassLoaders(REGISTRY_CLASS_NAME);
+        } catch (ClassNotFoundException notFound) {
+            return null;
+        }
+    }
+
+    private static void installClassLoaderHooks() throws Exception {
+        boolean verify = JNIIL.isJvmVerifyToggle();
+        try {
+            if (verify) JNIIL.setJvmVerifyToggle(false);
+            new InstructionInjector().inject(new DefineClassPatch());
+            if (IS_JAVA_8) {
+                new InstructionInjector().inject(new DelegatingClassLoaderPatch());
+            } else {
+                new InstructionInjector().inject(new BuiltinClassLoaderPatch());
+            }
+        } finally {
+            if (verify) JNIIL.setJvmVerifyToggle(true);
         }
     }
 

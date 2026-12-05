@@ -63,11 +63,41 @@ jobs:
         with:
           name: jniil-workspace
 
-      - name: Set up JDK ${{ matrix.java }}
+      # The build needs a real Java 8 JDK as its toolchain (sun.misc.Unsafe / sun.reflect.Reflection are
+      # not visible through --release 8), while the tests must run on the matrix JDK: jvm-context locates
+      # libinstrument.so through JAVA_HOME, so a test JVM that differs from JAVA_HOME makes
+      # MODE.NATIVE fail on Linux ("forceLoadAgent failed: -2"). Install both, keep the last one as
+      # JAVA_HOME, and hand the Java 8 home to Gradle through org.gradle.java.installations.paths.
+      - name: Set up JDKs (8 for the toolchain, ${{ matrix.java }} for the tests)
         uses: actions/setup-java@v4
         with:
-          java-version: ${{ matrix.java }}
           distribution: 'temurin'
+          java-version: |
+            8
+            ${{ matrix.java }}
+
+      - name: Locate the Java 8 toolchain
+        shell: bash
+        run: |
+          JAVA8="${JAVA_HOME_8_X64:-}"
+          if [ -z "$JAVA8" ]; then
+            for candidate in "$RUNNER_TOOL_CACHE"/Java_*jdk/8*/*/bin/java; do
+              if [ -x "$candidate" ]; then
+                JAVA8="$(dirname "$(dirname "$candidate")")"
+                break
+              fi
+            done
+          fi
+          if [ -z "$JAVA8" ]; then
+            for candidate in /usr/lib/jvm/*8*/bin/java; do
+              if [ -x "$candidate" ]; then
+                JAVA8="$(dirname "$(dirname "$candidate")")"
+                break
+              fi
+            done
+          fi
+          echo "JAVA8_HOME=$JAVA8" >> "$GITHUB_ENV"
+          echo "toolchain java 8 -> '${JAVA8:-NOT FOUND}'"
 
       - name: Setup Gradle version
         uses: gradle/actions/setup-gradle@v4
@@ -81,6 +111,23 @@ jobs:
       - name: Run tests on Java ${{ matrix.java }}
         shell: bash
         run: |
+          set -o pipefail
+          GRADLE_LOG="$RUNNER_TEMP/gradle-test.log"
+          EXTRA=()
+          if [ -n "${JAVA8_HOME:-}" ]; then
+            EXTRA+=("-Porg.gradle.java.installations.paths=$JAVA8_HOME")
+          fi
+
+          # The classes and jars come from the build job's artifact, so the compile tasks are skipped.
+          COMMON=(test
+            -x compileJava
+            -x compileTestJava
+            -x shadowJar
+            -x shadowJarTest
+            -x processResources
+            -x testClasses
+            -x classes)
+
           if [ "${{ matrix.java }}" -ge 25 ]; then
             if [ "${{ matrix.java }}" -eq 26 ]; then
               GRADLE_VERSION="9.4.0"
@@ -88,56 +135,42 @@ jobs:
               GRADLE_VERSION="9.1.0-rc-1"
             fi
             GRADLE_PATH="$RUNNER_TEMP/.gradle-actions/gradle-installations/installs/gradle-${GRADLE_VERSION}"
-          
+
             if [ ! -d "$GRADLE_PATH" ]; then
               echo "Error: Gradle ${GRADLE_VERSION} not found"
               exit 1
             fi
-          
+
             echo "Using Gradle ${GRADLE_VERSION} for Java ${{ matrix.java }}"
-          
+
             if [ "${{ runner.os }}" = "Windows" ]; then
-              "$GRADLE_PATH/bin/gradle.bat" test \
-                -x compileJava \
-                -x compileTestJava \
-                -x shadowJar \
-                -x shadowJarTest \
-                -x processResources \
-                -x testClasses \
-                -x classes
+              "$GRADLE_PATH/bin/gradle.bat" "${COMMON[@]}" "${EXTRA[@]}" 2>&1 | tee "$GRADLE_LOG"
             else
-              "$GRADLE_PATH/bin/gradle" test \
-                -x compileJava \
-                -x compileTestJava \
-                -x shadowJar \
-                -x shadowJarTest \
-                -x processResources \
-                -x testClasses \
-                -x classes
+              "$GRADLE_PATH/bin/gradle" "${COMMON[@]}" "${EXTRA[@]}" 2>&1 | tee "$GRADLE_LOG"
             fi
           else
             echo "Using Gradle Wrapper for Java ${{ matrix.java }}"
-          
+
             if [ "${{ runner.os }}" = "Windows" ]; then
-              ./gradlew.bat test \
-                -x compileJava \
-                -x compileTestJava \
-                -x shadowJar \
-                -x shadowJarTest \
-                -x processResources \
-                -x testClasses \
-                -x classes
+              ./gradlew.bat "${COMMON[@]}" "${EXTRA[@]}" 2>&1 | tee "$GRADLE_LOG"
             else
-              ./gradlew test \
-                -x compileJava \
-                -x compileTestJava \
-                -x shadowJar \
-                -x shadowJarTest \
-                -x processResources \
-                -x testClasses \
-                -x classes
+              ./gradlew "${COMMON[@]}" "${EXTRA[@]}" 2>&1 | tee "$GRADLE_LOG"
             fi
           fi
+
+      # Uploaded test results and annotations are the only way to see why a matrix entry failed.
+      - name: Annotate Gradle failure
+        if: failure()
+        shell: bash
+        run: |
+          GRADLE_LOG="$RUNNER_TEMP/gradle-test.log"
+          if [ -f "$GRADLE_LOG" ]; then
+            echo "::error::WHAT_WENT_WRONG $(grep -A30 -m1 'What went wrong' "$GRADLE_LOG" | tr '\n' '|' | cut -c1-900)"
+            echo "::error::TAIL $(tail -40 "$GRADLE_LOG" | tr '\n' '|' | cut -c1-900)"
+          else
+            echo "::error::no gradle log at $GRADLE_LOG"
+          fi
+          echo "::error::ENV JAVA_HOME=$JAVA_HOME JAVA8_HOME=${JAVA8_HOME:-unset}"
 
       - name: Upload test results
         if: always()

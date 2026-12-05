@@ -22,6 +22,10 @@ if (JavaVersion.current().isJava11Compatible()) {
 }
 
 java {
+    // Compilation needs a real Java 8 JDK: the project imports sun.misc.Unsafe and sun.reflect.Reflection,
+    // which `--release 8` hides and which no longer exist on newer JDKs. CI therefore has to make a
+    // Java 8 installation discoverable to Gradle (ubuntu runners keep it in /opt/hostedtoolcache and only
+    // expose it as JAVA_HOME_8_X64; see .github/workflows/ci.yml).
     toolchain {
         languageVersion = JavaLanguageVersion.of(8)
     }
@@ -116,15 +120,13 @@ test {
     exclude '**/BootstrapTest.class'
 }
 
-// Run the tests on the JVM that runs Gradle, not on the Java 8 toolchain configured above.
+// Run the tests on the JVM that runs Gradle instead of on the Java 8 toolchain.
 //
 // MODE.NATIVE goes through JvmContext, whose native library resolves libinstrument.so from the
-// JAVA_HOME environment variable instead of the running JVM's java.home. When the Gradle JVM is newer
-// than the forked test JVM, that loads the wrong libinstrument.so and Agent_OnAttach fails; on Linux
-// the error is "Native forceLoadAgent failed: -2", which is what made every install()-based suite fail
-// on ubuntu in CI (the matrix JDK is JAVA_HOME, while the tests were forked on the Java 8 toolchain).
-// Compilation still targets Java 8 through the toolchain, and `-PtestJvm=<version>` can still pin a
-// specific test JVM.
+// JAVA_HOME environment variable instead of the running JVM's java.home. A forked test JVM that differs
+// from JAVA_HOME therefore makes Agent_OnAttach fail on Linux ("Native forceLoadAgent failed: -2"),
+// which is what broke every install()-based suite on ubuntu in CI (the matrix JDK is JAVA_HOME, the
+// tests were forked on the Java 8 toolchain). Compilation still uses the toolchain above.
 def testLaunchers = project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService)
 def gradleJvmVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion)
 tasks.withType(Test).configureEach {
@@ -134,7 +136,6 @@ tasks.withType(Test).configureEach {
 }
 
 // Optional: run the test JVMs on another toolchain, e.g. `./gradlew test -PtestJvm=21`.
-// The default is the JVM running Gradle (see above), so nothing changes unless the property is given.
 // It exists because JdkAccess has two code paths (sun.misc.Unsafe on 8, jdk.internal.misc.Unsafe on
 // 9+ and up) and the newer one can only be exercised by a newer JVM.
 if (project.hasProperty('testJvm')) {

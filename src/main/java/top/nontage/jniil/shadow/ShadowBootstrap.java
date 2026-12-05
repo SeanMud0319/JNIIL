@@ -14,6 +14,7 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.util.function.Supplier;
 
+@Deprecated
 public class ShadowBootstrap {
 
     private static final MethodHandles.Lookup IMPL_LOOKUP = UnsafeUtil.IMPL_LOOKUP;

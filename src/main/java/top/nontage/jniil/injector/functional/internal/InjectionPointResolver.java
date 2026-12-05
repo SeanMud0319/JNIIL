@@ -35,7 +35,7 @@ public class InjectionPointResolver {
             throw new UnsupportedOperationException("Override attribute is not available in FunctionalInjector.");
         }
         if (at != null && at.line() >= 0) return InjectionType.AT_LINE;
-        if (at != null && at.opcode() != 114514) return InjectionType.AT_OPCODE;
+        if (at != null && at.opcode() != At.UNSET_OPCODE) return InjectionType.AT_OPCODE;
         if (overwrite != null) return InjectionType.OVERWRITE;
         if (invokeRedirect != null) return InjectionType.INVOKE_REDIRECT;
         throw new IllegalArgumentException("Missing injection point annotation (@Before, @After, @At, @Overwrite or @InvokeRedirect)");
@@ -259,7 +259,7 @@ public class InjectionPointResolver {
         int targetOrdinal = at.ordinal();
         boolean debug = at.debug();
 
-        if (targetOpcode == 114514 || targetOpcode <= 0) {
+        if (targetOpcode == At.UNSET_OPCODE || targetOpcode <= 0) {
             throw new IllegalArgumentException(String.format(
                     "Illegal @At configuration in method %s: Opcode %d is invalid! " +
                             "You must specify a valid opcode to locate an anchor.",

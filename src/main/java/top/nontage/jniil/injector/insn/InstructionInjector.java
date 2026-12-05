@@ -180,7 +180,7 @@ public class InstructionInjector extends AbstractMethodInjector {
         int targetOrdinal = at.ordinal();
         boolean debug = at.debug();
 
-        if (targetOpcode == 114514 || targetOpcode <= 0) {
+        if (targetOpcode == At.UNSET_OPCODE || targetOpcode <= 0) {
             throw new IllegalArgumentException(String.format(
                     "Illegal @At configuration in method %s: Opcode %d is invalid! " +
                             "You must specify a valid opcode to locate an anchor.",

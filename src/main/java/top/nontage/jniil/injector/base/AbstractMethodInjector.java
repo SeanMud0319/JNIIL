@@ -270,11 +270,7 @@ public abstract class AbstractMethodInjector {
 
     protected CtMethod getCtMethod(CtClass ctClass, TargetInfo info) throws NotFoundException {
         if (info.methodParams.length == 0) {
-            CtMethod method = ctClass.getDeclaredMethod(info.methodName);
-            if (method == null) {
-                throw new NotFoundException("Method not found: " + info.methodName);
-            }
-            return method;
+            return findCtMethod(ctClass, info.methodName, new CtClass[0]);
         }
 
         CtClass[] paramTypes = Arrays.stream(info.methodParams)
@@ -287,11 +283,37 @@ public abstract class AbstractMethodInjector {
                 })
                 .toArray(CtClass[]::new);
 
-        CtMethod method = ctClass.getDeclaredMethod(info.methodName, paramTypes);
-        if (method == null) {
-            throw new NotFoundException("Method not found: " + info.methodName + " with given parameter types");
+        return findCtMethod(ctClass, info.methodName, paramTypes);
+    }
+
+    /**
+     * Looks the method up in the class and then in the public methods inherited from its super types,
+     * so inherited methods can be instrumented as well.
+     */
+    private CtMethod findCtMethod(CtClass ctClass, String name, CtClass[] paramTypes) throws NotFoundException {
+        try {
+            return ctClass.getDeclaredMethod(name, paramTypes);
+        } catch (NotFoundException ignored) {
+            // Not declared here; fall through to the inherited lookup below.
         }
-        return method;
+
+        StringBuilder expected = new StringBuilder("(");
+        for (CtClass paramType : paramTypes) {
+            expected.append(javassist.bytecode.Descriptor.of(paramType));
+        }
+        expected.append(')');
+
+        for (CtMethod candidate : ctClass.getMethods()) {
+            if (!candidate.getName().equals(name)) continue;
+            String descriptor = candidate.getSignature();
+            if (descriptor.substring(0, descriptor.indexOf(')') + 1).equals(expected.toString())) {
+                return candidate;
+            }
+        }
+
+        throw new InjectionException("Method not found: " + name + " with parameters "
+                + expected + " in " + ctClass.getName()
+                + ". Inherited non-public methods are not visible; use the declaring class as the target instead.");
     }
 
     protected void insertCode(CtMethod ctMethod, Method method, String src) throws Exception {
@@ -301,13 +323,14 @@ public abstract class AbstractMethodInjector {
         Overwrite overwrite = method.getAnnotation(Overwrite.class);
         ReplaceCall replaceCall = method.getAnnotation(ReplaceCall.class);
 
-        if (after != null) {
-            ctMethod.insertAfter(src);
+        // @Before wins over @After so both injectors agree on precedence.
+        if (before != null) {
+            ctMethod.insertBefore(src);
             return;
         }
 
-        if (before != null) {
-            ctMethod.insertBefore(src);
+        if (after != null) {
+            ctMethod.insertAfter(src);
             return;
         }
 
@@ -316,11 +339,19 @@ public abstract class AbstractMethodInjector {
                 throw new UnsupportedOperationException("Override attribute is not available in StandardMethodInjector.");
             }
 
-            if (at.line() >= 0) {
+            boolean hasLine = at.line() >= 0;
+            boolean hasOpcode = at.opcode() != At.UNSET_OPCODE;
+            if (hasLine && hasOpcode) {
+                throw new InjectionException(String.format(
+                        "@At on %s%s declares both line (%d) and opcode (%d). Pick exactly one injection point.",
+                        ctMethod.getDeclaringClass().getName(), "#" + ctMethod.getName(),
+                        at.line(), at.opcode()));
+            }
+            if (hasLine) {
                 ctMethod.insertAt(at.line(), src);
                 return;
             }
-            if (at.opcode() != 114514) {
+            if (hasOpcode) {
                 injectByGenericOpcode(ctMethod, at, src);
                 return;
             }
@@ -372,7 +403,7 @@ public abstract class AbstractMethodInjector {
     private void injectByGenericOpcode(CtMethod ctMethod, At at, String src) throws Exception {
         boolean debug = at.debug();
         int targetOpcode = at.opcode();
-        if (targetOpcode == 114514 || targetOpcode <= 0) {
+        if (targetOpcode == At.UNSET_OPCODE || targetOpcode <= 0) {
             throw new InjectionException(String.format(
                     "Illegal @At configuration in method %s: Opcode %d is invalid",
                     ctMethod.getName(), targetOpcode

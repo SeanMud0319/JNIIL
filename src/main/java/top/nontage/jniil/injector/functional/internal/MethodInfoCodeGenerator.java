@@ -106,12 +106,21 @@ public class MethodInfoCodeGenerator {
         Type[] argTypes = Type.getArgumentTypes(anchor.desc);
         Type returnType = Type.getReturnType(anchor.desc);
 
+        // Redirecting `new Foo(...)` means INVOKESPECIAL Foo.<init>, whose operand stack layout is
+        // [uninitializedFoo, uninitializedFoo, args...] (the NEW + DUP pair). Those two uninitialized
+        // references cannot be stored in a local, so they are dropped instead of being treated as a
+        // receiver. The hook is expected to build the replacement instance itself and hand it back via
+        // InvokeRedirectInfo.setReturnValue(). This mirrors what SpongePowered Mixin's @Redirect does
+        // for NEW/<init> (with the same restriction: only static handlers, since `this` may still be
+        // uninitialized at that point).
+        boolean isConstructorCall = opcode == Opcodes.INVOKESPECIAL && "<init>".equals(anchor.name);
+
         InsnList list = new InsnList();
 
         String methodInfoClass = MethodInfo.class.getName().replace('.', '/');
         list.add(new TypeInsnNode(Opcodes.NEW, methodInfoClass));
         list.add(new InsnNode(Opcodes.DUP));
-        if (isTargetStatic) {
+        if (isTargetStatic || isConstructor) {
             list.add(new InsnNode(Opcodes.ACONST_NULL));
         } else {
             list.add(new VarInsnNode(Opcodes.ALOAD, 0));
@@ -136,7 +145,7 @@ public class MethodInfoCodeGenerator {
             cursor += argTypes[i].getSize();
         }
         int receiverSlot = -1;
-        if (!isStaticInvoke) {
+        if (!isStaticInvoke && !isConstructorCall) {
             receiverSlot = cursor;
             cursor += 1;
         }
@@ -145,7 +154,10 @@ public class MethodInfoCodeGenerator {
         for (int i = argTypes.length - 1; i >= 0; i--) {
             list.add(new VarInsnNode(argTypes[i].getOpcode(Opcodes.ISTORE), argSlots[i]));
         }
-        if (!isStaticInvoke) {
+        if (isConstructorCall) {
+            // Drop the NEW result and its DUP: only the hook's return value is used from here on.
+            list.add(new InsnNode(Opcodes.POP2));
+        } else if (!isStaticInvoke) {
             list.add(new VarInsnNode(Opcodes.ASTORE, receiverSlot));
         }
 
@@ -170,13 +182,16 @@ public class MethodInfoCodeGenerator {
         list.add(new TypeInsnNode(Opcodes.NEW, redirectInfoClass));
         list.add(new InsnNode(Opcodes.DUP));
         list.add(new VarInsnNode(Opcodes.ALOAD, infoVar));
-        if (isStaticInvoke) {
+        if (isStaticInvoke || isConstructorCall) {
+            // A redirected constructor has no receiver object: the instance is what the hook returns.
             list.add(new InsnNode(Opcodes.ACONST_NULL));
         } else {
             list.add(new VarInsnNode(Opcodes.ALOAD, receiverSlot));
         }
         list.add(new VarInsnNode(Opcodes.ALOAD, arrayVar));
-        list.add(new LdcInsnNode(returnType.getDescriptor()));
+        // For a constructor, describe the object type the hook must return rather than the V of <init>.
+        list.add(new LdcInsnNode(isConstructorCall ? Type.getObjectType(anchor.owner).getDescriptor()
+                : returnType.getDescriptor()));
         list.add(new MethodInsnNode(
                 Opcodes.INVOKESPECIAL,
                 redirectInfoClass,
@@ -197,8 +212,11 @@ public class MethodInfoCodeGenerator {
                 "(" + redirectInfoDesc + ")V",
                 false));
 
-        if (returnType.getSort() != Type.VOID) {
-            pushRedirectReturnValue(list, redirectInfoVar, returnType);
+        // For a constructor the descriptor return type is V, but the stack slot we must leave behind
+        // is the constructed object, i.e. the owner type.
+        Type valueType = isConstructorCall ? Type.getObjectType(anchor.owner) : returnType;
+        if (valueType.getSort() != Type.VOID) {
+            pushRedirectReturnValue(list, redirectInfoVar, valueType);
         }
 
         return list;

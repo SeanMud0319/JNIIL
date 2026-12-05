@@ -233,14 +233,6 @@ public class InjectionUtil {
         return "L" + className.replace('.', '/') + ";";
     }
 
-    // Just define class into exists ClassLoader
-    public static void injectClass(ClassLoader loader, String name, byte[] bytecode) throws Exception {
-        Method defineClass = ClassLoader.class.getDeclaredMethod(
-                "defineClass", String.class, byte[].class, int.class, int.class);
-        defineClass.setAccessible(true);
-        defineClass.invoke(loader, name, bytecode, 0, bytecode.length);
-    }
-
     @FunctionalInterface
     public interface DefineClassInterface {
         Class<?> defineClass(ClassLoader loader, String name, byte[] b, int off, int len) throws Throwable;

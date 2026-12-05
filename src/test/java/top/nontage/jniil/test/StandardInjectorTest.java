@@ -159,12 +159,12 @@ class StandardInjectorTest {
     /**
      * TEST 3: @At(line) Injection at Specific Source Line
      *
-     * <p>Verifies that code is inserted at line 20 of
+     * <p>Verifies that code is inserted at line 21 of
      * {@code StandardTarget.calculateBirthYear()}.</p>
      *
      * <p><b>Expected behavior:</b></p>
      * <ul>
-     *   <li>"Hello World 100" appears at the injection point (line 20)</li>
+     *   <li>"Hello World 100" appears at the injection point (line 21)</li>
      *   <li>This appears BEFORE the original method prints
      *       "Processing birth year calculation for: Alex"</li>
      * </ul>
@@ -187,7 +187,7 @@ class StandardInjectorTest {
         // Instantiate the target object. All specified target methods are now dynamically instrumented.
         StandardTarget target = new StandardTarget("Steve", 20);
 
-        // Triggers 'StandardAtLineExample' injection: Inserts a custom log at the designated internal line number (line 20)
+        // Triggers 'StandardAtLineExample' injection: Inserts a custom log at the designated internal line number (line 21)
         target.calculateBirthYear(100);
 
         String output = outputStream.toString();
@@ -246,7 +246,7 @@ class StandardInjectorTest {
         // Triggers 'StandardParameterExample' injection: Captures and logs both the instance state ($0.name) and the parameter payload ($1)
         target.setName("Alex");
 
-        // Triggers 'StandardAtLineExample' injection: Inserts a custom log at the designated internal line number (line 20)
+        // Triggers 'StandardAtLineExample' injection: Inserts a custom log at the designated internal line number (line 21)
         target.calculateBirthYear(100);
 
         String output = outputStream.toString();

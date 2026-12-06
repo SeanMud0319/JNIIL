@@ -33,4 +33,18 @@ public class StateTargets {
             StateTrace.add("body");
         }
     }
+
+    /** Several threads inject into this method at the same time. */
+    public static class ConcurrentTarget {
+        public void run() {
+            StateTrace.add("body");
+        }
+    }
+
+    /** Three injections, then a revert to the middle of the history. */
+    public static class RevertHistoryTarget {
+        public void run() {
+            StateTrace.add("body");
+        }
+    }
 }

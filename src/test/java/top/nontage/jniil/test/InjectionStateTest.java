@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Several subsystems (Standard / Functional / Instruction injectors, InvocationMonitor, the replay
@@ -123,6 +124,69 @@ class InjectionStateTest {
         assertEquals(Arrays.asList("functional", "body"), StateTrace.snapshot());
     }
 
+    @Test
+    @DisplayName("Concurrent injections into the same method are all kept")
+    void concurrentInjectionsAreSerialized() throws Exception {
+        Object[] hooks = StateHooks.concurrentHooks();
+        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(hooks.length);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(hooks.length);
+        try {
+            List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+            for (Object hook : hooks) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    new FunctionalInjector().inject(hook);
+                    return null;
+                }));
+            }
+            for (java.util.concurrent.Future<?> future : futures) {
+                future.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        new StateTargets.ConcurrentTarget().run();
+
+        List<String> events = StateTrace.snapshot();
+        for (int i = 1; i <= hooks.length; i++) {
+            assertTrue(events.contains("c" + i), "injection c" + i + " was lost to a concurrent one: " + events);
+        }
+        assertEquals(hooks.length + 1, events.size(), "every hook runs exactly once: " + events);
+    }
+
+    @Test
+    @DisplayName("Reverting to the middle of the history drops the later records")
+    void revertTrimsLaterHistory() throws Exception {
+        Core.enableRevertStorage();
+        Class<?> type = StateTargets.RevertHistoryTarget.class;
+
+        new FunctionalInjector().inject(new StateHooks.RevertA());
+        new FunctionalInjector().inject(new StateHooks.RevertB());
+        new FunctionalInjector().inject(new StateHooks.RevertC());
+        assertEquals(3, Core.historySize(type));
+
+        // Record #2 holds the class as it was before the second injection: only A applied.
+        Core.revertTo(type, 1);
+
+        new StateTargets.RevertHistoryTarget().run();
+        assertEquals(Arrays.asList("A", "body"), StateTrace.snapshot());
+        assertEquals(1, Core.historySize(type), "records of the undone injections must be dropped");
+
+        // The revert survives an unrelated retransform.
+        Core.retransform(type);
+        StateTrace.clear();
+        new StateTargets.RevertHistoryTarget().run();
+        assertEquals(Arrays.asList("A", "body"), StateTrace.snapshot());
+
+        // New injections continue the trimmed history.
+        new FunctionalInjector().inject(new StateHooks.RevertD());
+        assertEquals(2, Core.historySize(type));
+        StateTrace.clear();
+        new StateTargets.RevertHistoryTarget().run();
+        assertEquals(Arrays.asList("D", "A", "body"), StateTrace.snapshot());
+    }
+
     /**
      * Touches JNIIL core types only when called, i.e. after {@code install()}.
      */
@@ -141,6 +205,12 @@ class InjectionStateTest {
         static int historySize(Class<?> type) {
             List<?> history = top.nontage.jniil.injector.revert.InjectionRecord.getInjectionHistory(type);
             return history.size();
+        }
+
+        static void revertTo(Class<?> type, int index) throws Exception {
+            List<top.nontage.jniil.injector.revert.InjectionRecord> history =
+                    top.nontage.jniil.injector.revert.InjectionRecord.getInjectionHistory(type);
+            top.nontage.jniil.injector.revert.InjectionReverter.revertInjection(history.get(index));
         }
 
         static void retransform(Class<?> type) throws Exception {

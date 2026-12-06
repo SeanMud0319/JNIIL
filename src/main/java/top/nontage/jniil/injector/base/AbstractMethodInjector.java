@@ -33,7 +33,12 @@ public abstract class AbstractMethodInjector {
     protected static final Instrumentation inst = JNIIL.getInstrumentation();
     protected static final Set<String> injectedClasses = ConcurrentHashMap.newKeySet();
 
-    protected static final Map<Class<?>, List<InjectionRecord>> injectionRecords = new ConcurrentHashMap<>();
+    /**
+     * Revert history per class. Weak keys (and records that only weakly reference their class) so the
+     * history never keeps an unloaded plugin's classes alive.
+     */
+    protected static final Map<Class<?>, List<InjectionRecord>> injectionRecords =
+            Collections.synchronizedMap(new WeakHashMap<Class<?>, List<InjectionRecord>>());
 
     /**
      * Open jar class paths, shared per file so repeated injections do not leak file descriptors.
@@ -201,81 +206,85 @@ public abstract class AbstractMethodInjector {
             throw new InjectionException("Target class not found: " + info.typeName, e);
         }
 
-        CtClass ctClass;
-        byte[] lastBytecode;
-        try {
-            if (InjectionCacheProxy.contains(targetClass)) {
-                ctClass = pool.makeClass(new ByteArrayInputStream(InjectionCacheProxy.get(targetClass)));
-                lastBytecode = InjectionCacheProxy.get(targetClass);
-            } else {
-                ctClass = pool.get(info.typeName);
-                lastBytecode = InjectionUtil.getClassBytes(targetClass);
+        // Hold the class lock from reading the base bytecode until the new bytecode is applied, so a
+        // concurrent injection into the same class cannot start from the same base and erase this one.
+        synchronized (InjectionCacheProxy.lockFor(targetClass)) {
+            CtClass ctClass;
+            byte[] lastBytecode;
+            try {
+                if (InjectionCacheProxy.contains(targetClass)) {
+                    ctClass = pool.makeClass(new ByteArrayInputStream(InjectionCacheProxy.get(targetClass)));
+                    lastBytecode = InjectionCacheProxy.get(targetClass);
+                } else {
+                    ctClass = pool.get(info.typeName);
+                    lastBytecode = InjectionUtil.getClassBytes(targetClass);
+                }
+            } catch (NotFoundException e) {
+                throw new InjectionException("Cannot find class " + info.typeName + " in ClassPool", e);
+            } catch (Exception e) {
+                throw new InjectionException("Failed to load CtClass for " + info.typeName, e);
             }
-        } catch (NotFoundException e) {
-            throw new InjectionException("Cannot find class " + info.typeName + " in ClassPool", e);
-        } catch (Exception e) {
-            throw new InjectionException("Failed to load CtClass for " + info.typeName, e);
-        }
 
-        if (ctClass.isFrozen()) ctClass.defrost();
+            if (ctClass.isFrozen()) ctClass.defrost();
 
-        if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-            byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
-            if (modified != null && modified.length > 0) {
-                ctClass.defrost();
-                ctClass = pool.makeClass(new ByteArrayInputStream(modified));
+            if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
+                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
+                if (modified != null && modified.length > 0) {
+                    ctClass.defrost();
+                    ctClass = pool.makeClass(new ByteArrayInputStream(modified));
+                }
             }
-        }
 
-        ctClass = modifyCtClassBeforeInsertCode(ctClass, injectable);
+            ctClass = modifyCtClassBeforeInsertCode(ctClass, injectable);
 
-        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(info.typeName);
+            byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(info.typeName);
 
-        CtMethod ctMethod;
-        try {
-            ctMethod = getCtMethod(ctClass, info);
-        } catch (NotFoundException e) {
-            throw new InjectionException("Method not found: " + info.methodName + " in class " + info.typeName, e);
-        }
-
-        String src = injectable.getInjectSourceCode(ctMethod);
-
-        if (ctClass.isFrozen()) ctClass.defrost();
-
-        try {
-            insertCode(ctMethod, method, src);
-        } catch (CannotCompileException e) {
-            throw new InjectionException("Failed to compile injection code for " + info.methodName + ": " + e.getMessage(), e);
-        }
-
-        ctClass = modifyCtClassBeforeRedefinition(ctClass, injectable);
-
-        if (JNIIL.isMethodOutputEnabled()) {
-            File outputDir = JNIIL.getMethodOutputDir();
-            if (!outputDir.exists()) {
-                outputDir.mkdirs();
+            CtMethod ctMethod;
+            try {
+                ctMethod = getCtMethod(ctClass, info);
+            } catch (NotFoundException e) {
+                throw new InjectionException("Method not found: " + info.methodName + " in class " + info.typeName, e);
             }
-            ctClass.writeFile(outputDir.getAbsolutePath());
-            System.out.println("Dumped injected method to: " + outputDir.getAbsolutePath());
+
+            String src = injectable.getInjectSourceCode(ctMethod);
+
+            if (ctClass.isFrozen()) ctClass.defrost();
+
+            try {
+                insertCode(ctMethod, method, src);
+            } catch (CannotCompileException e) {
+                throw new InjectionException("Failed to compile injection code for " + info.methodName + ": " + e.getMessage(), e);
+            }
+
+            ctClass = modifyCtClassBeforeRedefinition(ctClass, injectable);
+
+            if (JNIIL.isMethodOutputEnabled()) {
+                File outputDir = JNIIL.getMethodOutputDir();
+                if (!outputDir.exists()) {
+                    outputDir.mkdirs();
+                }
+                ctClass.writeFile(outputDir.getAbsolutePath());
+                System.out.println("Dumped injected method to: " + outputDir.getAbsolutePath());
+            }
+
+            byte[] bytecode = ctClass.toBytecode();
+
+            if (JNIIL.isBytecodeVerifying()) {
+                BytecodeVerifier.verify(info.typeName, originalBytecode, bytecode);
+            }
+
+            try {
+                apply(targetClass, bytecode, lastBytecode);
+            } catch (UnmodifiableClassException e) {
+                throw new InjectionException("Cannot retransform class " + info.typeName + " (may be locked by JVM)", e);
+            }
+
+            injectedClasses.add(info.typeName);
+
+            onInjected(ctClass, injectable);
+            getModifiedCtClass(ctClass);
+            InjectionCacheProxy.put(targetClass, bytecode);
         }
-
-        byte[] bytecode = ctClass.toBytecode();
-
-        if (JNIIL.isBytecodeVerifying()) {
-            BytecodeVerifier.verify(info.typeName, originalBytecode, bytecode);
-        }
-
-        try {
-            apply(targetClass, bytecode, lastBytecode);
-        } catch (UnmodifiableClassException e) {
-            throw new InjectionException("Cannot retransform class " + info.typeName + " (may be locked by JVM)", e);
-        }
-
-        injectedClasses.add(info.typeName);
-
-        onInjected(ctClass, injectable);
-        getModifiedCtClass(ctClass);
-        InjectionCacheProxy.put(targetClass, bytecode);
     }
 
     protected ClassPool prepareClassPool() {
@@ -712,9 +721,60 @@ public abstract class AbstractMethodInjector {
         }
     }
 
+    /**
+     * @return a snapshot of the revert history: the live map is weak and synchronized, so iterating it
+     * directly would race with injections and garbage collection.
+     */
     public static Map<Class<?>, List<InjectionRecord>> getInjectionRecords() {
         requireRevertStorage();
-        return Collections.unmodifiableMap(injectionRecords);
+        synchronized (injectionRecords) {
+            return Collections.unmodifiableMap(new HashMap<>(injectionRecords));
+        }
+    }
+
+    /**
+     * Drops {@code record} and every later record of its class from the revert history.
+     *
+     * <p>Called after the class was reverted to {@code record}: the injections recorded from that point
+     * on no longer exist, so keeping their records would let a later revert re-apply them, and new
+     * injections would get wrong sequence numbers.</p>
+     *
+     * @throws IllegalArgumentException if the record is not (or no longer) part of the history
+     */
+    public static void trimInjectionHistory(InjectionRecord record) {
+        requireRevertStorage();
+        Class<?> clazz = record.getType();
+        List<InjectionRecord> history = clazz == null ? null : injectionRecords.get(clazz);
+        if (history == null) {
+            throw new IllegalArgumentException("No injection history for " + record.getTypeName());
+        }
+        synchronized (history) {
+            int index = indexOfRecord(history, record);
+            if (index < 0) {
+                throw new IllegalArgumentException("Record #" + record.getCount() + " of " + record.getTypeName()
+                        + " is not part of the current history (it was already reverted past)");
+            }
+            history.subList(index, history.size()).clear();
+        }
+    }
+
+    /**
+     * @return whether {@code record} is still part of its class's revert history
+     */
+    public static boolean isInHistory(InjectionRecord record) {
+        Class<?> clazz = record.getType();
+        List<InjectionRecord> history = clazz == null ? null : injectionRecords.get(clazz);
+        if (history == null) return false;
+        synchronized (history) {
+            return indexOfRecord(history, record) >= 0;
+        }
+    }
+
+    private static int indexOfRecord(List<InjectionRecord> history, InjectionRecord record) {
+        for (int i = 0; i < history.size(); i++) {
+            if (history.get(i) == record) return i;
+        }
+        return -1;
     }
 
     /**

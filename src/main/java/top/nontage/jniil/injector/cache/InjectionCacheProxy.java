@@ -9,9 +9,12 @@ import top.nontage.jniil.utils.UnsafeUtil;
 
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
+import java.util.Collections;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * InjectionCacheProxy
@@ -65,6 +68,19 @@ public class InjectionCacheProxy implements Opcodes {
     private static Map<String, ClassNode> NODE_CACHE;
 
     /**
+     * One lock object per cached class key, shared JVM-wide like the cache itself, so every copy of
+     * JNIIL serializes its read-modify-write of the same class.
+     */
+    private static Map<String, Object> LOCKS;
+
+    /**
+     * Unique id per classloader. Weak keys: a plugin loader that is unloaded drops out, and ids are never
+     * reused, unlike {@code System.identityHashCode} which may collide between two live loaders.
+     */
+    private static Map<ClassLoader, String> LOADER_IDS;
+    private static AtomicLong LOADER_SEQ;
+
+    /**
      * Guards the single replay transformer registration of this copy of the proxy.
      */
     private static final AtomicBoolean REPLAY_REGISTERED = new AtomicBoolean(false);
@@ -99,6 +115,31 @@ public class InjectionCacheProxy implements Opcodes {
         // Never leave the maps null: every accessor would NPE afterwards.
         CACHE = cache != null ? cache : new ConcurrentHashMap<String, byte[]>();
         NODE_CACHE = nodeCache != null ? nodeCache : new ConcurrentHashMap<String, ClassNode>();
+
+        // Optional fields: a cache class defined by an older JNIIL in the same JVM does not have them.
+        Map<String, Object> locks = readStatic(hiddenCacheClass, "LOCKS");
+        Map<ClassLoader, String> loaderIds = readStatic(hiddenCacheClass, "LOADER_IDS");
+        AtomicLong loaderSeq = readStatic(hiddenCacheClass, "LOADER_SEQ");
+        LOCKS = locks != null ? locks : new ConcurrentHashMap<String, Object>();
+        if (loaderIds != null && loaderSeq != null) {
+            LOADER_IDS = loaderIds;
+            LOADER_SEQ = loaderSeq;
+        } else {
+            LOADER_IDS = Collections.synchronizedMap(new WeakHashMap<ClassLoader, String>());
+            LOADER_SEQ = new AtomicLong();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T readStatic(Class<?> owner, String name) {
+        if (owner == null) return null;
+        try {
+            Field field = owner.getDeclaredField(name);
+            field.setAccessible(true);
+            return (T) field.get(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Class<?> findExistingCache() {
@@ -163,9 +204,32 @@ public class InjectionCacheProxy implements Opcodes {
      * other copy, silently mixing classes from unrelated loaders.</p>
      */
     private static String key(Class<?> clazz) {
-        ClassLoader loader = clazz.getClassLoader();
-        return (loader == null ? "boot" : "loader@" + System.identityHashCode(loader))
-                + "|" + clazz.getName();
+        return loaderId(clazz.getClassLoader()) + "|" + clazz.getName();
+    }
+
+    private static String loaderId(ClassLoader loader) {
+        if (loader == null) return "boot";
+        synchronized (LOADER_IDS) {
+            String id = LOADER_IDS.get(loader);
+            if (id == null) {
+                id = "loader#" + LOADER_SEQ.incrementAndGet();
+                LOADER_IDS.put(loader, id);
+            }
+            return id;
+        }
+    }
+
+    /**
+     * The lock every reader-modifier-writer of a class's bytecode holds: injectors, the monitor and the
+     * reverter all read the cached bytes, build new ones and apply them. Without a shared lock two of
+     * them working on the same class at once both start from the same base and the later one silently
+     * discards the other's change.
+     *
+     * <p>It is shared JVM-wide (like the cache), so it also serializes separate copies of JNIIL
+     * loaded by different plugin classloaders.</p>
+     */
+    public static Object lockFor(Class<?> clazz) {
+        return LOCKS.computeIfAbsent(key(clazz), k -> new Object());
     }
 
     /**
@@ -281,6 +345,9 @@ public class InjectionCacheProxy implements Opcodes {
 
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "CACHE", mapDesc, "Ljava/util/Map<Ljava/lang/String;[B>;", null).visitEnd();
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "NODE_CACHE", mapDesc, "Ljava/util/Map<Ljava/lang/String;Lorg/objectweb/asm/tree/ClassNode;>;", null).visitEnd();
+        cw.visitField(ACC_PUBLIC | ACC_STATIC, "LOCKS", mapDesc, null, null).visitEnd();
+        cw.visitField(ACC_PUBLIC | ACC_STATIC, "LOADER_IDS", mapDesc, null, null).visitEnd();
+        cw.visitField(ACC_PUBLIC | ACC_STATIC, "LOADER_SEQ", "Ljava/util/concurrent/atomic/AtomicLong;", null, null).visitEnd();
 
         {
             MethodVisitor mv = cw.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null);
@@ -295,6 +362,23 @@ public class InjectionCacheProxy implements Opcodes {
             mv.visitInsn(DUP);
             mv.visitMethodInsn(INVOKESPECIAL, concurrentMap, "<init>", "()V", false);
             mv.visitFieldInsn(PUTSTATIC, className, "NODE_CACHE", mapDesc);
+
+            mv.visitTypeInsn(NEW, concurrentMap);
+            mv.visitInsn(DUP);
+            mv.visitMethodInsn(INVOKESPECIAL, concurrentMap, "<init>", "()V", false);
+            mv.visitFieldInsn(PUTSTATIC, className, "LOCKS", mapDesc);
+
+            mv.visitTypeInsn(NEW, "java/util/WeakHashMap");
+            mv.visitInsn(DUP);
+            mv.visitMethodInsn(INVOKESPECIAL, "java/util/WeakHashMap", "<init>", "()V", false);
+            mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "synchronizedMap",
+                    "(Ljava/util/Map;)Ljava/util/Map;", false);
+            mv.visitFieldInsn(PUTSTATIC, className, "LOADER_IDS", mapDesc);
+
+            mv.visitTypeInsn(NEW, "java/util/concurrent/atomic/AtomicLong");
+            mv.visitInsn(DUP);
+            mv.visitMethodInsn(INVOKESPECIAL, "java/util/concurrent/atomic/AtomicLong", "<init>", "()V", false);
+            mv.visitFieldInsn(PUTSTATIC, className, "LOADER_SEQ", "Ljava/util/concurrent/atomic/AtomicLong;");
 
             mv.visitInsn(RETURN);
             mv.visitMaxs(2, 0);

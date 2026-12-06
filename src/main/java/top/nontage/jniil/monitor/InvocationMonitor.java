@@ -236,91 +236,95 @@ public final class InvocationMonitor {
         Class<?> targetClass = executable.getDeclaringClass();
         String className = targetClass.getName();
 
-        byte[] classBytes;
-        if (InjectionCacheProxy.contains(targetClass)) {
-            classBytes = InjectionCacheProxy.get(targetClass);
-        } else {
-            classBytes = InjectionUtil.getOriginalClassBytes(className);
-        }
+        // Same lock the injectors use: hooking reads the cached bytes and publishes new ones.
+        synchronized (InjectionCacheProxy.lockFor(targetClass)) {
 
-        ClassReader cr = new ClassReader(classBytes);
+            byte[] classBytes;
+            if (InjectionCacheProxy.contains(targetClass)) {
+                classBytes = InjectionCacheProxy.get(targetClass);
+            } else {
+                classBytes = InjectionUtil.getOriginalClassBytes(className);
+            }
 
-        /*
-         * Since ASM uses the relocated version and is currently defined into the Bootstrap ClassLoader,
-         * the default getCommonSuperClass() looks up types only from Bootstrap's classpath.
-         * This means it will fail for any target classes not visible to Bootstrap.
-         * Therefore, on failure, this fallback first tries SystemClassLoader, then the target class's own ClassLoader.
-         * If both fail, it falls back to cross-loader search via findClassAcrossClassLoaders.
-         * If still not found, it returns "java/lang/Object" as a safe fallback.
-         * 2026 / 08 / 16
-         */
-        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS) {
-            @Override
-            protected String getCommonSuperClass(String type1, String type2) {
-                try {
-                    return super.getCommonSuperClass(type1, type2);
-                } catch (Throwable ignored) {
-                }
+            ClassReader cr = new ClassReader(classBytes);
 
-                String internalName1 = type1.replace('/', '.');
-                String internalName2 = type2.replace('/', '.');
-
-                try {
-                    return loadAndFindCommonSuper(internalName1, internalName2, ClassLoader.getSystemClassLoader());
-                } catch (Throwable ignored) {
-                }
-
-                try {
-                    ClassLoader loader = targetClass.getClassLoader();
-                    if (loader != null) {
-                        return loadAndFindCommonSuper(internalName1, internalName2, loader);
+            /*
+             * Since ASM uses the relocated version and is currently defined into the Bootstrap ClassLoader,
+             * the default getCommonSuperClass() looks up types only from Bootstrap's classpath.
+             * This means it will fail for any target classes not visible to Bootstrap.
+             * Therefore, on failure, this fallback first tries SystemClassLoader, then the target class's own ClassLoader.
+             * If both fail, it falls back to cross-loader search via findClassAcrossClassLoaders.
+             * If still not found, it returns "java/lang/Object" as a safe fallback.
+             * 2026 / 08 / 16
+             */
+            ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS) {
+                @Override
+                protected String getCommonSuperClass(String type1, String type2) {
+                    try {
+                        return super.getCommonSuperClass(type1, type2);
+                    } catch (Throwable ignored) {
                     }
-                } catch (Throwable ignored) {
+
+                    String internalName1 = type1.replace('/', '.');
+                    String internalName2 = type2.replace('/', '.');
+
+                    try {
+                        return loadAndFindCommonSuper(internalName1, internalName2, ClassLoader.getSystemClassLoader());
+                    } catch (Throwable ignored) {
+                    }
+
+                    try {
+                        ClassLoader loader = targetClass.getClassLoader();
+                        if (loader != null) {
+                            return loadAndFindCommonSuper(internalName1, internalName2, loader);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+
+                    try {
+                        Class<?> c1 = InjectionUtil.findClassAcrossClassLoaders(internalName1);
+                        Class<?> c2 = InjectionUtil.findClassAcrossClassLoaders(internalName2);
+                        return getCommonSuperClass(c1, c2);
+                    } catch (Throwable ignored) {
+                    }
+                    return "java/lang/Object";
                 }
 
-                try {
-                    Class<?> c1 = InjectionUtil.findClassAcrossClassLoaders(internalName1);
-                    Class<?> c2 = InjectionUtil.findClassAcrossClassLoaders(internalName2);
+                private String loadAndFindCommonSuper(String name1, String name2, ClassLoader loader) throws ClassNotFoundException {
+                    Class<?> c1 = Class.forName(name1, false, loader);
+                    Class<?> c2 = Class.forName(name2, false, loader);
                     return getCommonSuperClass(c1, c2);
-                } catch (Throwable ignored) {
                 }
-                return "java/lang/Object";
-            }
 
-            private String loadAndFindCommonSuper(String name1, String name2, ClassLoader loader) throws ClassNotFoundException {
-                Class<?> c1 = Class.forName(name1, false, loader);
-                Class<?> c2 = Class.forName(name2, false, loader);
-                return getCommonSuperClass(c1, c2);
-            }
-
-            private String getCommonSuperClass(Class<?> c1, Class<?> c2) {
-                if (c1.isAssignableFrom(c2)) return c1.getName().replace('.', '/');
-                if (c2.isAssignableFrom(c1)) return c2.getName().replace('.', '/');
-                Class<?> parent = c1.getSuperclass();
-                while (parent != null && !parent.isAssignableFrom(c2)) {
-                    parent = parent.getSuperclass();
+                private String getCommonSuperClass(Class<?> c1, Class<?> c2) {
+                    if (c1.isAssignableFrom(c2)) return c1.getName().replace('.', '/');
+                    if (c2.isAssignableFrom(c1)) return c2.getName().replace('.', '/');
+                    Class<?> parent = c1.getSuperclass();
+                    while (parent != null && !parent.isAssignableFrom(c2)) {
+                        parent = parent.getSuperclass();
+                    }
+                    return parent == null ? "java/lang/Object" : parent.getName().replace('.', '/');
                 }
-                return parent == null ? "java/lang/Object" : parent.getName().replace('.', '/');
+            };
+
+            String key = getExecutableKey(executable);
+            InvocationClassVisitor cv = new InvocationClassVisitor(cw, executable, key);
+            cr.accept(cv, ClassReader.EXPAND_FRAMES);
+
+            byte[] newBytes = cw.toByteArray();
+
+            // redefineClasses() also runs the replay transformer, which serves the cache. Publishing after
+            // the redefinition let it hand back the previous bytes for classes JNIIL had already injected
+            // into, silently dropping the hook. Publish first, and put the cache back if the JVM refuses.
+            InjectionCacheProxy.ensureReplayTransformer(inst);
+            byte[] previous = InjectionCacheProxy.get(targetClass);
+            InjectionCacheProxy.put(targetClass, newBytes);
+            try {
+                redefineClass(targetClass, newBytes);
+            } catch (Exception | Error e) {
+                InjectionCacheProxy.restore(targetClass, previous);
+                throw e;
             }
-        };
-
-        String key = getExecutableKey(executable);
-        InvocationClassVisitor cv = new InvocationClassVisitor(cw, executable, key);
-        cr.accept(cv, ClassReader.EXPAND_FRAMES);
-
-        byte[] newBytes = cw.toByteArray();
-
-        // redefineClasses() also runs the replay transformer, which serves the cache. Publishing after
-        // the redefinition let it hand back the previous bytes for classes JNIIL had already injected
-        // into, silently dropping the hook. Publish first, and put the cache back if the JVM refuses.
-        InjectionCacheProxy.ensureReplayTransformer(inst);
-        byte[] previous = InjectionCacheProxy.get(targetClass);
-        InjectionCacheProxy.put(targetClass, newBytes);
-        try {
-            redefineClass(targetClass, newBytes);
-        } catch (Exception | Error e) {
-            InjectionCacheProxy.restore(targetClass, previous);
-            throw e;
         }
     }
 

@@ -101,77 +101,81 @@ public class InstructionInjector extends AbstractMethodInjector {
         // false: resolving a target must not run its static initializer before we instrument it.
         Class<?> targetClass = Class.forName(info.typeName, false, loader);
 
-        CachedClass cached = getCachedClass(info.typeName, targetClass);
-        ClassNode cn = cached.node;
-        ClassReader cr = cached.reader;
-        byte[] baseBytecode = cached.bytecode;
+        // Hold the class lock from reading the base bytecode until the new bytecode is applied, so a
+        // concurrent injection into the same class cannot start from the same base and erase this one.
+        synchronized (InjectionCacheProxy.lockFor(targetClass)) {
+            CachedClass cached = getCachedClass(info.typeName, targetClass);
+            ClassNode cn = cached.node;
+            ClassReader cr = cached.reader;
+            byte[] baseBytecode = cached.bytecode;
 
-        MethodNode targetMethod = null;
-        for (MethodNode mn : cn.methods) {
-            if (mn.name.equals(info.methodName)) {
-                String[] targetParams = info.methodParams;
-                if (targetParams.length > 0) {
-                    String currentParamsDesc = mn.desc.substring(0, mn.desc.indexOf(')') + 1);
-                    String expectedParamsDesc = InjectionUtil.getMethodDescriptor(targetParams, "V");
-                    expectedParamsDesc = expectedParamsDesc.substring(0, expectedParamsDesc.indexOf(')') + 1);
-                    if (currentParamsDesc.equals(expectedParamsDesc)) {
-                        targetMethod = mn;
-                        break;
-                    }
-                } else {
-                    String currentParamsDesc = mn.desc.substring(0, mn.desc.indexOf(')') + 1);
-                    if (currentParamsDesc.equals("()")) {
-                        targetMethod = mn;
-                        break;
+            MethodNode targetMethod = null;
+            for (MethodNode mn : cn.methods) {
+                if (mn.name.equals(info.methodName)) {
+                    String[] targetParams = info.methodParams;
+                    if (targetParams.length > 0) {
+                        String currentParamsDesc = mn.desc.substring(0, mn.desc.indexOf(')') + 1);
+                        String expectedParamsDesc = InjectionUtil.getMethodDescriptor(targetParams, "V");
+                        expectedParamsDesc = expectedParamsDesc.substring(0, expectedParamsDesc.indexOf(')') + 1);
+                        if (currentParamsDesc.equals(expectedParamsDesc)) {
+                            targetMethod = mn;
+                            break;
+                        }
+                    } else {
+                        String currentParamsDesc = mn.desc.substring(0, mn.desc.indexOf(')') + 1);
+                        if (currentParamsDesc.equals("()")) {
+                            targetMethod = mn;
+                            break;
+                        }
                     }
                 }
             }
-        }
 
-        if (targetMethod == null) throw new NoSuchMethodException(info.methodName + " in " + info.typeName);
+            if (targetMethod == null) throw new NoSuchMethodException(info.methodName + " in " + info.typeName);
 
-        AbstractInsnNode anchor = findAnchorByAt(targetMethod, at);
+            AbstractInsnNode anchor = findAnchorByAt(targetMethod, at);
 
-        InsnContext ctx = new InsnContext(targetMethod, anchor);
-        InsnList toPush = new InsnList();
-        InsnList resultInsnList = insnInjectable.apply(ctx, toPush);
+            InsnContext ctx = new InsnContext(targetMethod, anchor);
+            InsnList toPush = new InsnList();
+            InsnList resultInsnList = insnInjectable.apply(ctx, toPush);
 
-        InsnList finalToInject = (resultInsnList != null) ? resultInsnList : toPush;
-        if (finalToInject.size() > 0) {
-            if (at.debug()) {
-                System.out.println("[JNIIL-DEBUG] Injecting " + finalToInject.size() + " instructions " + (at.shiftAfter() ? "AFTER" : "BEFORE") + " anchor.");
-            }
+            InsnList finalToInject = (resultInsnList != null) ? resultInsnList : toPush;
+            if (finalToInject.size() > 0) {
+                if (at.debug()) {
+                    System.out.println("[JNIIL-DEBUG] Injecting " + finalToInject.size() + " instructions " + (at.shiftAfter() ? "AFTER" : "BEFORE") + " anchor.");
+                }
 
-            if (at.override()) {
-                targetMethod.instructions.insert(anchor, finalToInject);
-                targetMethod.instructions.remove(anchor);
-            } else {
-                if (at.shiftAfter()) {
+                if (at.override()) {
                     targetMethod.instructions.insert(anchor, finalToInject);
+                    targetMethod.instructions.remove(anchor);
                 } else {
-                    targetMethod.instructions.insertBefore(anchor, finalToInject);
+                    if (at.shiftAfter()) {
+                        targetMethod.instructions.insert(anchor, finalToInject);
+                    } else {
+                        targetMethod.instructions.insertBefore(anchor, finalToInject);
+                    }
                 }
             }
+
+            ClassWriter cw = writerFactory.apply(cr);
+            cn.accept(cw);
+            byte[] finalBytecode = cw.toByteArray();
+
+            if (JNIIL.isBytecodeVerifying()) {
+                BytecodeVerifier.verify(info.typeName, baseBytecode, finalBytecode);
+            }
+
+            if (JNIIL.isMethodOutputEnabled()) {
+                String relativePath = info.typeName.replace('.', File.separatorChar) + ".class";
+                File outputFile = new File(JNIIL.getMethodOutputDir(), relativePath);
+                InjectionUtil.dumpClass(finalBytecode, outputFile.getAbsolutePath());
+                System.out.println("[JNIIL-DEBUG] Class dumped to hierarchy: " + outputFile.getAbsolutePath());
+            }
+
+            apply(targetClass, finalBytecode, baseBytecode);
+            injectedClasses.add(info.typeName);
+            InjectionCacheProxy.put(targetClass, finalBytecode);
         }
-
-        ClassWriter cw = writerFactory.apply(cr);
-        cn.accept(cw);
-        byte[] finalBytecode = cw.toByteArray();
-
-        if (JNIIL.isBytecodeVerifying()) {
-            BytecodeVerifier.verify(info.typeName, baseBytecode, finalBytecode);
-        }
-
-        if (JNIIL.isMethodOutputEnabled()) {
-            String relativePath = info.typeName.replace('.', File.separatorChar) + ".class";
-            File outputFile = new File(JNIIL.getMethodOutputDir(), relativePath);
-            InjectionUtil.dumpClass(finalBytecode, outputFile.getAbsolutePath());
-            System.out.println("[JNIIL-DEBUG] Class dumped to hierarchy: " + outputFile.getAbsolutePath());
-        }
-
-        apply(targetClass, finalBytecode, baseBytecode);
-        injectedClasses.add(info.typeName);
-        InjectionCacheProxy.put(targetClass, finalBytecode);
 
     }
 

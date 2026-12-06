@@ -42,11 +42,27 @@ public class InjectionReverter {
         AbstractMethodInjector.requireRevertStorage();
 
         Class<?> clazz = record.getType();
+        if (clazz == null) {
+            throw new IllegalArgumentException("Class " + record.getTypeName() + " has been unloaded");
+        }
         byte[] bytes = record.getBytecode();
 
         if (bytes == null || bytes.length == 0) {
             throw new IllegalArgumentException("Bytecode is null or empty");
         }
+
+        synchronized (InjectionCacheProxy.lockFor(clazz)) {
+            if (!AbstractMethodInjector.isInHistory(record)) {
+                throw new IllegalArgumentException("Record #" + record.getCount() + " of " + record.getTypeName()
+                        + " is not part of the current history (it was already reverted past)");
+            }
+            apply(clazz, bytes);
+            // The injections recorded from this point on are gone now.
+            AbstractMethodInjector.trimInjectionHistory(record);
+        }
+    }
+
+    private static void apply(Class<?> clazz, byte[] bytes) throws UnmodifiableClassException {
 
         // The replay transformer serves the cache, so the reverted bytes go there first; that also keeps
         // the revert in place across later external retransforms. Put the cache back if the JVM refuses.

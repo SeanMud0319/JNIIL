@@ -3,6 +3,7 @@ package top.nontage.jniil.injector.revert;
 import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.injector.base.AbstractMethodInjector;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -17,7 +18,10 @@ import java.util.List;
  */
 public class InjectionRecord {
     /** The class type that was modified. */
-    private final Class<?> type;
+    private final WeakReference<Class<?>> type;
+
+    /** Binary name of {@link #type}, kept for diagnostics after the class was unloaded. */
+    private final String typeName;
 
     /** The raw bytecode of the class captured before or after a specific injection. */
     private final byte[] bytecode;
@@ -35,14 +39,24 @@ public class InjectionRecord {
     public InjectionRecord(Class<?> type, byte[] bytecode, int count) {
         if (type == null) throw new IllegalArgumentException("type cannot be null");
         if (bytecode == null) throw new IllegalArgumentException("bytecode cannot be null");
-        this.type = type;
+        // Weak: the history must not keep a plugin's classloader alive after the plugin is unloaded.
+        this.type = new WeakReference<Class<?>>(type);
+        this.typeName = type.getName();
         this.bytecode = Arrays.copyOf(bytecode, bytecode.length);
         this.count = count;
     }
 
-    /** @return The class type associated with this record. */
+    /**
+     * @return The class type associated with this record, or {@code null} once that class (and its
+     * classloader) has been unloaded.
+     */
     public Class<?> getType() {
-        return type;
+        return type.get();
+    }
+
+    /** @return The binary name of the recorded class, available even after it was unloaded. */
+    public String getTypeName() {
+        return typeName;
     }
 
     /** @return The stored bytecode array. */

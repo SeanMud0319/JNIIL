@@ -109,4 +109,96 @@ public class StateHooks {
             StateTrace.add("functional");
         }
     }
+
+    // ---- concurrent injections into one method -------------------------------------------------
+
+    public static class Concurrent1 implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.ConcurrentTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("c1");
+        }
+    }
+
+    public static class Concurrent2 implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.ConcurrentTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("c2");
+        }
+    }
+
+    public static class Concurrent3 implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.ConcurrentTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("c3");
+        }
+    }
+
+    public static class Concurrent4 implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.ConcurrentTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("c4");
+        }
+    }
+
+    public static class Concurrent5 implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.ConcurrentTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("c5");
+        }
+    }
+
+    public static class Concurrent6 implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.ConcurrentTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("c6");
+        }
+    }
+
+    /** All concurrent hooks, in a fixed order. */
+    public static FunctionalInjectable[] concurrentHooks() {
+        return new FunctionalInjectable[]{
+                new Concurrent1(), new Concurrent2(), new Concurrent3(),
+                new Concurrent4(), new Concurrent5(), new Concurrent6()
+        };
+    }
+
+    // ---- revert history ------------------------------------------------------------------------
+
+    public static class RevertA implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.RevertHistoryTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("A");
+        }
+    }
+
+    public static class RevertB implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.RevertHistoryTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("B");
+        }
+    }
+
+    public static class RevertC implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.RevertHistoryTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("C");
+        }
+    }
+
+    public static class RevertD implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.RevertHistoryTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("D");
+        }
+    }
 }

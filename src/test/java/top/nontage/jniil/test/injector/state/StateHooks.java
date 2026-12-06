@@ -201,4 +201,22 @@ public class StateHooks {
             StateTrace.add("D");
         }
     }
+
+    // ---- history shared between JNIIL copies / install retry -----------------------------------
+
+    public static class SharedHistoryHook implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.SharedHistoryTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("isolated-copy");
+        }
+    }
+
+    public static class RetryHook implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.RetryTarget.class, targetMethodName = "run")
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("retry");
+        }
+    }
 }

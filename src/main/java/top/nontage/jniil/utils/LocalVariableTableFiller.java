@@ -17,7 +17,17 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class LocalVariableTableFiller {
-    private final Instrumentation inst = JNIIL.getInstrumentation();
+    /**
+     * The JVM's {@link Instrumentation}, looked up on every use.
+     *
+     * <p>Not cached in a {@code static final} field: that field is initialized when this class is, and
+     * if that happens before {@code JNIILBootstrap.install()} succeeded (for example between a failed and a
+     * retried install), {@code JNIIL.getInstrumentation()} throws and the JVM marks the whole class as
+     * unusable for the rest of its life.</p>
+     */
+    private static Instrumentation inst() {
+        return JNIIL.getInstrumentation();
+    }
 
     public byte[] fillLocalVariableNames(final Class<?> targetClass, boolean debug) throws UnmodifiableClassException {
         final AtomicReference<byte[]> transformedBytes = new AtomicReference<>();
@@ -126,10 +136,10 @@ public class LocalVariableTableFiller {
         };
 
         try {
-            inst.addTransformer(transformer, true);
-            inst.retransformClasses(targetClass);
+            inst().addTransformer(transformer, true);
+            inst().retransformClasses(targetClass);
         } finally {
-            inst.removeTransformer(transformer);
+            inst().removeTransformer(transformer);
         }
 
         if (failure.get() != null) {

@@ -30,15 +30,19 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public abstract class AbstractMethodInjector {
 
-    protected static final Instrumentation inst = JNIIL.getInstrumentation();
+    /**
+     * The JVM's {@link Instrumentation}, looked up on every use.
+     *
+     * <p>Not cached in a {@code static final} field: that field is initialized when this class is, and
+     * if that happens before {@code JNIILBootstrap.install()} succeeded (for example between a failed and a
+     * retried install), {@code JNIIL.getInstrumentation()} throws and the JVM marks the whole class as
+     * unusable for the rest of its life.</p>
+     */
+    protected static Instrumentation inst() {
+        return JNIIL.getInstrumentation();
+    }
     protected static final Set<String> injectedClasses = ConcurrentHashMap.newKeySet();
 
-    /**
-     * Revert history per class. Weak keys (and records that only weakly reference their class) so the
-     * history never keeps an unloaded plugin's classes alive.
-     */
-    protected static final Map<Class<?>, List<InjectionRecord>> injectionRecords =
-            Collections.synchronizedMap(new WeakHashMap<Class<?>, List<InjectionRecord>>());
 
     /**
      * Open jar class paths, shared per file so repeated injections do not leak file descriptors.
@@ -618,21 +622,19 @@ public abstract class AbstractMethodInjector {
      * injections that actually took effect.</p>
      */
     protected void apply(Class<?> clazz, byte[] newBytecode, byte[] lastBytecode) throws UnmodifiableClassException {
-        InjectionCacheProxy.ensureReplayTransformer(inst);
+        InjectionCacheProxy.ensureReplayTransformer(inst());
         byte[] previous = InjectionCacheProxy.get(clazz);
         InjectionCacheProxy.put(clazz, newBytecode);
         try {
-            inst.retransformClasses(clazz);
+            inst().retransformClasses(clazz);
         } catch (UnmodifiableClassException | RuntimeException | Error e) {
             InjectionCacheProxy.restore(clazz, previous);
             throw e;
         }
 
         if (JNIIL.isStoreRevertByteCode()) {
-            List<InjectionRecord> history = injectionRecords.computeIfAbsent(clazz, k -> Collections.synchronizedList(new ArrayList<>()));
-            int nextCount = history.size() + 1;
-            InjectionRecord record = new InjectionRecord(clazz, lastBytecode, nextCount);
-            history.add(record);
+            // Stored in the shared layer so every copy of JNIIL sees (and can revert) this change.
+            InjectionCacheProxy.recordHistory(clazz, lastBytecode);
         }
     }
 
@@ -651,7 +653,7 @@ public abstract class AbstractMethodInjector {
      * Registers the single replay transformer (see {@link InjectionCacheProxy#ensureReplayTransformer}).
      */
     protected static void ensureReplayTransformer() {
-        InjectionCacheProxy.ensureReplayTransformer(inst);
+        InjectionCacheProxy.ensureReplayTransformer(inst());
     }
 
     /**
@@ -722,14 +724,32 @@ public abstract class AbstractMethodInjector {
     }
 
     /**
-     * @return a snapshot of the revert history: the live map is weak and synchronized, so iterating it
-     * directly would race with injections and garbage collection.
+     * @return a snapshot of the revert history of every class. The history lives next to the shared
+     * bytecode cache, so it includes changes made by other copies of JNIIL in the same JVM.
      */
     public static Map<Class<?>, List<InjectionRecord>> getInjectionRecords() {
         requireRevertStorage();
-        synchronized (injectionRecords) {
-            return Collections.unmodifiableMap(new HashMap<>(injectionRecords));
+        Map<Class<?>, List<InjectionRecord>> result = new LinkedHashMap<>();
+        for (Map.Entry<Class<?>, List<byte[]>> entry : InjectionCacheProxy.allHistory().entrySet()) {
+            result.put(entry.getKey(), toRecords(entry.getKey(), entry.getValue()));
         }
+        return Collections.unmodifiableMap(result);
+    }
+
+    /**
+     * @return a snapshot of one class's revert history, oldest first
+     */
+    public static List<InjectionRecord> getInjectionRecords(Class<?> clazz) {
+        requireRevertStorage();
+        return toRecords(clazz, InjectionCacheProxy.history(clazz));
+    }
+
+    private static List<InjectionRecord> toRecords(Class<?> clazz, List<byte[]> entries) {
+        List<InjectionRecord> records = new ArrayList<>(entries.size());
+        for (int i = 0; i < entries.size(); i++) {
+            records.add(new InjectionRecord(clazz, entries.get(i), i + 1));
+        }
+        return Collections.unmodifiableList(records);
     }
 
     /**
@@ -743,38 +763,25 @@ public abstract class AbstractMethodInjector {
      */
     public static void trimInjectionHistory(InjectionRecord record) {
         requireRevertStorage();
-        Class<?> clazz = record.getType();
-        List<InjectionRecord> history = clazz == null ? null : injectionRecords.get(clazz);
-        if (history == null) {
-            throw new IllegalArgumentException("No injection history for " + record.getTypeName());
+        if (!isInHistory(record)) {
+            throw new IllegalArgumentException("Record #" + record.getCount() + " of " + record.getTypeName()
+                    + " is not part of the current history (it was already reverted past)");
         }
-        synchronized (history) {
-            int index = indexOfRecord(history, record);
-            if (index < 0) {
-                throw new IllegalArgumentException("Record #" + record.getCount() + " of " + record.getTypeName()
-                        + " is not part of the current history (it was already reverted past)");
-            }
-            history.subList(index, history.size()).clear();
-        }
+        InjectionCacheProxy.trimHistory(record.getType(), record.getCount() - 1);
     }
 
     /**
+     * A record is part of the history when its class still has an entry at the record's position and
+     * that entry is the same class state (same bytecode).
+     *
      * @return whether {@code record} is still part of its class's revert history
      */
     public static boolean isInHistory(InjectionRecord record) {
         Class<?> clazz = record.getType();
-        List<InjectionRecord> history = clazz == null ? null : injectionRecords.get(clazz);
-        if (history == null) return false;
-        synchronized (history) {
-            return indexOfRecord(history, record) >= 0;
-        }
-    }
-
-    private static int indexOfRecord(List<InjectionRecord> history, InjectionRecord record) {
-        for (int i = 0; i < history.size(); i++) {
-            if (history.get(i) == record) return i;
-        }
-        return -1;
+        if (clazz == null) return false;
+        List<byte[]> entries = InjectionCacheProxy.history(clazz);
+        int index = record.getCount() - 1;
+        return index >= 0 && index < entries.size() && Arrays.equals(entries.get(index), record.getBytecode());
     }
 
     /**

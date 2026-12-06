@@ -4,9 +4,7 @@ import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.injector.base.AbstractMethodInjector;
 
 import java.lang.ref.WeakReference;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -79,11 +77,7 @@ public class InjectionRecord {
     public static List<InjectionRecord> getInjectionHistory(Class<?> clazz) {
         AbstractMethodInjector.requireRevertStorage();
 
-        List<InjectionRecord> history = AbstractMethodInjector.getInjectionRecords().get(clazz);
-        if (history == null) {
-            return Collections.emptyList();
-        }
-        // Snapshot: the live list is appended to while injections happen.
-        return Collections.unmodifiableList(new ArrayList<>(history));
+        // Snapshot of the shared history: includes changes made by other copies of JNIIL in this JVM.
+        return AbstractMethodInjector.getInjectionRecords(clazz);
     }
 }

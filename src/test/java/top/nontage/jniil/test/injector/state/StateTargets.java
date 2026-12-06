@@ -47,4 +47,18 @@ public class StateTargets {
             StateTrace.add("body");
         }
     }
+
+    /** Injected through a second, isolated copy of JNIIL's injector classes. */
+    public static class SharedHistoryTarget {
+        public void run() {
+            StateTrace.add("body");
+        }
+    }
+
+    /** Injected in a JVM where the injector classes initialized before Instrumentation was available. */
+    public static class RetryTarget {
+        public void run() {
+            StateTrace.add("body");
+        }
+    }
 }

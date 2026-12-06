@@ -25,7 +25,17 @@ import java.lang.instrument.UnmodifiableClassException;
  * conditional branches within your injected bytecode rather than modifying the class structure.</p>
  */
 public class InjectionReverter {
-    private static final Instrumentation inst = JNIIL.getInstrumentation();
+    /**
+     * The JVM's {@link Instrumentation}, looked up on every use.
+     *
+     * <p>Not cached in a {@code static final} field: that field is initialized when this class is, and
+     * if that happens before {@code JNIILBootstrap.install()} succeeded (for example between a failed and a
+     * retried install), {@code JNIIL.getInstrumentation()} throws and the JVM marks the whole class as
+     * unusable for the rest of its life.</p>
+     */
+    private static Instrumentation inst() {
+        return JNIIL.getInstrumentation();
+    }
 
     /**
      * Reverts a class to the state represented by the provided {@link InjectionRecord}.
@@ -66,11 +76,11 @@ public class InjectionReverter {
 
         // The replay transformer serves the cache, so the reverted bytes go there first; that also keeps
         // the revert in place across later external retransforms. Put the cache back if the JVM refuses.
-        InjectionCacheProxy.ensureReplayTransformer(inst);
+        InjectionCacheProxy.ensureReplayTransformer(inst());
         byte[] previous = InjectionCacheProxy.get(clazz);
         InjectionCacheProxy.put(clazz, bytes);
         try {
-            inst.retransformClasses(clazz);
+            inst().retransformClasses(clazz);
         } catch (UnmodifiableClassException | RuntimeException | Error e) {
             InjectionCacheProxy.restore(clazz, previous);
             throw e;

@@ -10,6 +10,7 @@ import top.nontage.jniil.injector.StandardMethodInjector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 import top.nontage.jniil.injector.functional.FunctionalInjector;
 import top.nontage.jniil.injector.insn.InstructionInjector;
+import top.nontage.jniil.test.injector.state.IsolatedInjectorLoader;
 import top.nontage.jniil.test.injector.state.StateHooks;
 import top.nontage.jniil.test.injector.state.StateTargets;
 import top.nontage.jniil.test.injector.state.StateTrace;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -187,6 +189,60 @@ class InjectionStateTest {
         assertEquals(Arrays.asList("D", "A", "body"), StateTrace.snapshot());
     }
 
+    @Test
+    @DisplayName("Revert history is shared with another copy of JNIIL's injectors")
+    void revertHistoryIsSharedAcrossJniilCopies() throws Exception {
+        Core.enableRevertStorage();
+        Class<?> type = StateTargets.SharedHistoryTarget.class;
+
+        try (IsolatedInjectorLoader copy = new IsolatedInjectorLoader(Core.jniilJar(), getClass().getClassLoader())) {
+            Class<?> copyInjector = copy.loadClass("top.nontage.jniil.injector.functional.FunctionalInjector");
+            assertNotSame(FunctionalInjector.class, copyInjector, "the test needs a second copy of the injector");
+
+            Object injector = copyInjector.getDeclaredConstructor().newInstance();
+            copyInjector.getMethod("inject", Object.class).invoke(injector, new StateHooks.SharedHistoryHook());
+
+            new StateTargets.SharedHistoryTarget().run();
+            assertEquals(Arrays.asList("isolated-copy", "body"), StateTrace.snapshot());
+
+            assertEquals(1, Core.historySize(type),
+                    "an injection made by another JNIIL copy must show up in this copy's revert history");
+
+            // Reverting from this copy is visible to the other copy too.
+            Core.revertTo(type, 0);
+            Class<?> copyRecord = copy.loadClass("top.nontage.jniil.injector.revert.InjectionRecord");
+            List<?> copyHistory = (List<?>) copyRecord.getMethod("getInjectionHistory", Class.class).invoke(null, type);
+            assertEquals(0, copyHistory.size(), "the other copy must see the trimmed history");
+        }
+
+        StateTrace.clear();
+        new StateTargets.SharedHistoryTarget().run();
+        assertEquals(Arrays.asList("body"), StateTrace.snapshot());
+    }
+
+    @Test
+    @DisplayName("Injectors initialized before Instrumentation was set still work once it is")
+    void injectorsDoNotCacheMissingInstrumentation() throws Exception {
+        String javaBin = System.getProperty("java.home") + java.io.File.separator + "bin" + java.io.File.separator + "java";
+        ProcessBuilder builder = new ProcessBuilder(javaBin,
+                "-cp", System.getProperty("java.class.path"),
+                "top.nontage.jniil.test.injector.state.InstallRetryMain");
+        builder.redirectErrorStream(true);
+        Process process = builder.start();
+        String output;
+        try (java.io.InputStream in = process.getInputStream()) {
+            java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                buffer.write(chunk, 0, read);
+            }
+            output = new String(buffer.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertTrue(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), "child JVM did not finish");
+        assertTrue(Arrays.asList(output.split("\\R")).contains("OK"), "child JVM output:" + System.lineSeparator() + output);
+    }
+
     /**
      * Touches JNIIL core types only when called, i.e. after {@code install()}.
      */
@@ -211,6 +267,11 @@ class InjectionStateTest {
             List<top.nontage.jniil.injector.revert.InjectionRecord> history =
                     top.nontage.jniil.injector.revert.InjectionRecord.getInjectionHistory(type);
             top.nontage.jniil.injector.revert.InjectionReverter.revertInjection(history.get(index));
+        }
+
+        static java.net.URL jniilJar() {
+            return top.nontage.jniil.injector.base.AbstractMethodInjector.class
+                    .getProtectionDomain().getCodeSource().getLocation();
         }
 
         static void retransform(Class<?> type) throws Exception {

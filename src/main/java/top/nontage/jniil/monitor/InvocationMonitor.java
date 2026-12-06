@@ -24,7 +24,17 @@ import java.util.stream.Collectors;
  */
 public final class InvocationMonitor {
 
-    private static final Instrumentation inst = JNIIL.getInstrumentation();
+    /**
+     * The JVM's {@link Instrumentation}, looked up on every use.
+     *
+     * <p>Not cached in a {@code static final} field: that field is initialized when this class is, and
+     * if that happens before {@code JNIILBootstrap.install()} succeeded (for example between a failed and a
+     * retried install), {@code JNIIL.getInstrumentation()} throws and the JVM marks the whole class as
+     * unusable for the rest of its life.</p>
+     */
+    private static Instrumentation inst() {
+        return JNIIL.getInstrumentation();
+    }
     private static final Map<Executable, List<InvocationListener>> LISTENERS = new ConcurrentHashMap<>();
     private static final Map<String, Executable> KEY_TO_EXECUTABLE = new ConcurrentHashMap<>();
     private static final List<ClassMatcher> CLASS_MATCHERS = new CopyOnWriteArrayList<>();
@@ -141,7 +151,7 @@ public final class InvocationMonitor {
     }
 
     public static void applyMatchersToAllLoadedClasses() {
-        for (Class<?> clazz : inst.getAllLoadedClasses()) {
+        for (Class<?> clazz : inst().getAllLoadedClasses()) {
             applyMatchersToClass(clazz);
         }
     }
@@ -316,7 +326,7 @@ public final class InvocationMonitor {
             // redefineClasses() also runs the replay transformer, which serves the cache. Publishing after
             // the redefinition let it hand back the previous bytes for classes JNIIL had already injected
             // into, silently dropping the hook. Publish first, and put the cache back if the JVM refuses.
-            InjectionCacheProxy.ensureReplayTransformer(inst);
+            InjectionCacheProxy.ensureReplayTransformer(inst());
             byte[] previous = InjectionCacheProxy.get(targetClass);
             InjectionCacheProxy.put(targetClass, newBytes);
             try {
@@ -429,7 +439,7 @@ public final class InvocationMonitor {
     }
 
     private static void redefineClass(Class<?> clazz, byte[] bytecode) throws UnmodifiableClassException, ClassNotFoundException {
-        inst.redefineClasses(new ClassDefinition(clazz, bytecode));
+        inst().redefineClasses(new ClassDefinition(clazz, bytecode));
     }
 
     private static String getExecutableKey(Executable executable) {

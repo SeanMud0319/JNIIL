@@ -22,7 +22,17 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @Deprecated
 public class ShadowTransformer {
-    private static final Instrumentation inst = JNIIL.getInstrumentation();
+    /**
+     * The JVM's {@link Instrumentation}, looked up on every use.
+     *
+     * <p>Not cached in a {@code static final} field: that field is initialized when this class is, and
+     * if that happens before {@code JNIILBootstrap.install()} succeeded (for example between a failed and a
+     * retried install), {@code JNIIL.getInstrumentation()} throws and the JVM marks the whole class as
+     * unusable for the rest of its life.</p>
+     */
+    private static Instrumentation inst() {
+        return JNIIL.getInstrumentation();
+    }
     private static final ShadowContext context = ShadowContextHolder.INSTANCE;
     private static final Set<Class<?>> transformedClasses = ConcurrentHashMap.newKeySet();
 
@@ -90,8 +100,8 @@ public class ShadowTransformer {
             }
             return null;
         };
-        inst.addTransformer(transformer, true);
-        inst.retransformClasses(clazz);
-        inst.removeTransformer(transformer);
+        inst().addTransformer(transformer, true);
+        inst().retransformClasses(clazz);
+        inst().removeTransformer(transformer);
     }
 }

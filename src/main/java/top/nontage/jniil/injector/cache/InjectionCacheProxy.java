@@ -9,7 +9,10 @@ import top.nontage.jniil.utils.UnsafeUtil;
 
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -81,6 +84,15 @@ public class InjectionCacheProxy implements Opcodes {
     private static AtomicLong LOADER_SEQ;
 
     /**
+     * Revert history: per class, the bytecode it had before each successful change, oldest first.
+     *
+     * <p>Shared JVM-wide like the cache, so every copy of JNIIL (for example one shaded into a plugin's
+     * child-first classloader) records into and reverts from the same history. Weak keys, and the values
+     * hold only byte arrays, so an unloaded plugin's classes are not kept alive.</p>
+     */
+    private static Map<Class<?>, List<byte[]>> HISTORY;
+
+    /**
      * Guards the single replay transformer registration of this copy of the proxy.
      */
     private static final AtomicBoolean REPLAY_REGISTERED = new AtomicBoolean(false);
@@ -117,6 +129,8 @@ public class InjectionCacheProxy implements Opcodes {
         NODE_CACHE = nodeCache != null ? nodeCache : new ConcurrentHashMap<String, ClassNode>();
 
         // Optional fields: a cache class defined by an older JNIIL in the same JVM does not have them.
+        Map<Class<?>, List<byte[]>> history = readStatic(hiddenCacheClass, "HISTORY");
+        HISTORY = history != null ? history : Collections.synchronizedMap(new WeakHashMap<Class<?>, List<byte[]>>());
         Map<String, Object> locks = readStatic(hiddenCacheClass, "LOCKS");
         Map<ClassLoader, String> loaderIds = readStatic(hiddenCacheClass, "LOADER_IDS");
         AtomicLong loaderSeq = readStatic(hiddenCacheClass, "LOADER_SEQ");
@@ -324,6 +338,60 @@ public class InjectionCacheProxy implements Opcodes {
     public static boolean containsNode(Class<?> clazz) { return NODE_CACHE.containsKey(key(clazz)); }
 
     /**
+     * Records the bytecode a class had before a change that just took effect.
+     */
+    public static void recordHistory(Class<?> clazz, byte[] before) {
+        List<byte[]> list;
+        synchronized (HISTORY) {
+            list = HISTORY.get(clazz);
+            if (list == null) {
+                list = Collections.synchronizedList(new ArrayList<byte[]>());
+                HISTORY.put(clazz, list);
+            }
+        }
+        list.add(before.clone());
+    }
+
+    /**
+     * @return a snapshot of the class's history, oldest first (empty if none)
+     */
+    public static List<byte[]> history(Class<?> clazz) {
+        List<byte[]> list = HISTORY.get(clazz);
+        if (list == null) return Collections.emptyList();
+        synchronized (list) {
+            return new ArrayList<>(list);
+        }
+    }
+
+    /**
+     * @return a snapshot of every class that has a history, with its entries
+     */
+    public static Map<Class<?>, List<byte[]>> allHistory() {
+        Map<Class<?>, List<byte[]>> snapshot = new LinkedHashMap<>();
+        synchronized (HISTORY) {
+            for (Map.Entry<Class<?>, List<byte[]>> entry : HISTORY.entrySet()) {
+                synchronized (entry.getValue()) {
+                    snapshot.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+                }
+            }
+        }
+        return snapshot;
+    }
+
+    /**
+     * Drops the history entries from {@code fromIndex} (inclusive) on.
+     */
+    public static void trimHistory(Class<?> clazz, int fromIndex) {
+        List<byte[]> list = HISTORY.get(clazz);
+        if (list == null) return;
+        synchronized (list) {
+            if (fromIndex < list.size()) {
+                list.subList(fromIndex, list.size()).clear();
+            }
+        }
+    }
+
+    /**
      * Forgets every cached bytecode.
      *
      * <p><b>Warning:</b> already injected classes keep their instrumented bytecode, but later
@@ -346,6 +414,7 @@ public class InjectionCacheProxy implements Opcodes {
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "CACHE", mapDesc, "Ljava/util/Map<Ljava/lang/String;[B>;", null).visitEnd();
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "NODE_CACHE", mapDesc, "Ljava/util/Map<Ljava/lang/String;Lorg/objectweb/asm/tree/ClassNode;>;", null).visitEnd();
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "LOCKS", mapDesc, null, null).visitEnd();
+        cw.visitField(ACC_PUBLIC | ACC_STATIC, "HISTORY", mapDesc, null, null).visitEnd();
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "LOADER_IDS", mapDesc, null, null).visitEnd();
         cw.visitField(ACC_PUBLIC | ACC_STATIC, "LOADER_SEQ", "Ljava/util/concurrent/atomic/AtomicLong;", null, null).visitEnd();
 
@@ -374,6 +443,13 @@ public class InjectionCacheProxy implements Opcodes {
             mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "synchronizedMap",
                     "(Ljava/util/Map;)Ljava/util/Map;", false);
             mv.visitFieldInsn(PUTSTATIC, className, "LOADER_IDS", mapDesc);
+
+            mv.visitTypeInsn(NEW, "java/util/WeakHashMap");
+            mv.visitInsn(DUP);
+            mv.visitMethodInsn(INVOKESPECIAL, "java/util/WeakHashMap", "<init>", "()V", false);
+            mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "synchronizedMap",
+                    "(Ljava/util/Map;)Ljava/util/Map;", false);
+            mv.visitFieldInsn(PUTSTATIC, className, "HISTORY", mapDesc);
 
             mv.visitTypeInsn(NEW, "java/util/concurrent/atomic/AtomicLong");
             mv.visitInsn(DUP);

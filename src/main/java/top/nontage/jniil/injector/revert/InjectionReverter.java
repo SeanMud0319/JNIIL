@@ -4,7 +4,6 @@ import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.injector.base.AbstractMethodInjector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 
-import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
 
@@ -49,23 +48,16 @@ public class InjectionReverter {
             throw new IllegalArgumentException("Bytecode is null or empty");
         }
 
-        ClassFileTransformer transformer = (loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
-            if (classBeingRedefined == clazz) {
-                // Restore cache to the reverted state
-                InjectionCacheProxy.put(clazz, bytes);
-                InjectionCacheProxy.removeNode(clazz);
-                return bytes;
-            }
-            return null;
-        };
-
+        // The replay transformer serves the cache, so the reverted bytes go there first; that also keeps
+        // the revert in place across later external retransforms. Put the cache back if the JVM refuses.
+        InjectionCacheProxy.ensureReplayTransformer(inst);
+        byte[] previous = InjectionCacheProxy.get(clazz);
+        InjectionCacheProxy.put(clazz, bytes);
         try {
-            inst.addTransformer(transformer, true);
             inst.retransformClasses(clazz);
-        } finally {
-            inst.removeTransformer(transformer);
-            // Stop the replay transformer from re-applying the reverted injection on the next retransform.
-            AbstractMethodInjector.stopReplay(clazz);
+        } catch (UnmodifiableClassException | RuntimeException | Error e) {
+            InjectionCacheProxy.restore(clazz, previous);
+            throw e;
         }
     }
 }

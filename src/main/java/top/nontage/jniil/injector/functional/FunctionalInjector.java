@@ -131,7 +131,6 @@ public class FunctionalInjector extends AbstractMethodInjector {
             apply(targetClass, finalBytecode, baseBytecode);
             injectedClasses.add(info.typeName);
             InjectionCacheProxy.put(targetClass, finalBytecode);
-            InjectionCacheProxy.put(targetClass, cn);
 
         }
     }

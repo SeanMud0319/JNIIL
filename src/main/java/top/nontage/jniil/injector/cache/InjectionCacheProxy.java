@@ -7,9 +7,11 @@ import org.objectweb.asm.tree.ClassNode;
 import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.UnsafeUtil;
 
+import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * InjectionCacheProxy
@@ -61,6 +63,11 @@ import java.util.concurrent.ConcurrentHashMap;
 public class InjectionCacheProxy implements Opcodes {
     private static Map<String, byte[]> CACHE;
     private static Map<String, ClassNode> NODE_CACHE;
+
+    /**
+     * Guards the single replay transformer registration of this copy of the proxy.
+     */
+    private static final AtomicBoolean REPLAY_REGISTERED = new AtomicBoolean(false);
 
     static {
         Class<?> hiddenCacheClass = findExistingCache();
@@ -161,13 +168,83 @@ public class InjectionCacheProxy implements Opcodes {
                 + "|" + clazz.getName();
     }
 
-    public static void put(Class<?> clazz, byte[] bytecode) { CACHE.put(key(clazz), bytecode); }
+    /**
+     * Publishes the bytecode a class has (or is about to have) after JNIIL modified it.
+     *
+     * <p>The bytecode is the single source of truth: any {@link ClassNode} cached for the class is
+     * dropped, because it no longer describes these bytes. Before this rule, a Standard injection or an
+     * {@code InvocationMonitor} hook updated only the bytes, and the next ASM injection rebuilt the
+     * class from the stale node, silently erasing them.</p>
+     */
+    public static void put(Class<?> clazz, byte[] bytecode) {
+        String k = key(clazz);
+        NODE_CACHE.remove(k);
+        CACHE.put(k, bytecode);
+    }
 
     /**
      * Loader-agnostic variant. Prefer {@link #put(Class, byte[])} whenever a {@code Class} is at hand.
      */
-    public static void put(String className, byte[] bytecode) { CACHE.put(key(className), bytecode); }
+    public static void put(String className, byte[] bytecode) {
+        String k = key(className);
+        NODE_CACHE.remove(k);
+        CACHE.put(k, bytecode);
+    }
+
+    /**
+     * Forgets the bytecode of one class. A later retransform then starts from the original class bytes.
+     *
+     * @return the bytecode that was cached, or {@code null}
+     */
+    public static byte[] remove(Class<?> clazz) {
+        String k = key(clazz);
+        NODE_CACHE.remove(k);
+        return CACHE.remove(k);
+    }
+
+    /**
+     * Puts back what {@link #get(Class)} returned before a failed change: the old bytes, or nothing.
+     */
+    public static void restore(Class<?> clazz, byte[] previous) {
+        if (previous == null) {
+            remove(clazz);
+        } else {
+            put(clazz, previous);
+        }
+    }
+
+    /**
+     * Registers the long-lived transformer that keeps every cached class on its cached bytecode.
+     *
+     * <p>{@code retransformClasses()} rebuilds a class from its <b>original</b> bytes and lets the
+     * retransform-capable transformers decide the result, and HotSpot runs the same transformers for
+     * {@code redefineClasses()} too. So whatever JNIIL changes (injectors, {@code InvocationMonitor},
+     * reverts) must be in this cache <b>before</b> the JVM is asked to apply it, and the transformer
+     * serves exactly what the cache holds. Classes JNIIL never touched are not in the cache and are left
+     * alone.</p>
+     *
+     * <p>It lives here, next to the shared cache, rather than in one of the injectors, so every
+     * subsystem (including the bootstrap-loaded monitor) uses the same rule.</p>
+     */
+    public static void ensureReplayTransformer(Instrumentation inst) {
+        if (inst == null || !REPLAY_REGISTERED.compareAndSet(false, true)) return;
+        inst.addTransformer((loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
+            // classBeingRedefined == null means first load (not a retransform); nothing to replay.
+            if (classBeingRedefined == null) return null;
+            return CACHE.get(key(classBeingRedefined));
+        }, true);
+    }
+    /**
+     * @deprecated JNIIL no longer reads cached nodes: injectors parse the cached bytecode every time,
+     * so a failed injection can never leave a half-modified node behind. Kept for compatibility.
+     */
+    @Deprecated
     public static void put(String className, ClassNode node) { NODE_CACHE.put(key(className), node); }
+
+    /**
+     * @deprecated see {@link #put(String, ClassNode)}.
+     */
+    @Deprecated
     public static void put(Class<?> clazz, ClassNode node) { NODE_CACHE.put(key(clazz), node); }
 
     public static byte[] get(Class<?> clazz) { return CACHE.get(key(clazz)); }

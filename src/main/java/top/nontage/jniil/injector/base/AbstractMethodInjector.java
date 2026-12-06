@@ -22,29 +22,17 @@ import top.nontage.jniil.wrapper.ClassLoaderWrapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public abstract class AbstractMethodInjector {
 
     protected static final Instrumentation inst = JNIIL.getInstrumentation();
     protected static final Set<String> injectedClasses = ConcurrentHashMap.newKeySet();
 
-    /**
-     * Guards the single replay transformer registration.
-     */
-    private static final AtomicBoolean replayTransformerRegistered = new AtomicBoolean(false);
-
-    /**
-     * Classes whose bytecode JNIIL itself produced. Only these are replayed when the JVM asks the
-     * transformers for class bytes again (see {@link #ensureReplayTransformer()}).
-     */
-    private static final Set<Class<?>> replayOwnedClasses = ConcurrentHashMap.newKeySet();
     protected static final Map<Class<?>, List<InjectionRecord>> injectionRecords = new ConcurrentHashMap<>();
 
     /**
@@ -75,31 +63,23 @@ public abstract class AbstractMethodInjector {
      * Returns the class the next injection has to build on: the bytecode JNIIL cached for it, or the
      * class as it currently exists.
      *
+     * <p>The node is always parsed fresh from the bytecode. Reusing a cached {@link ClassNode} had two
+     * failure modes: it went stale when a Standard injection or {@code InvocationMonitor} changed only
+     * the bytes, and the injectors mutate the node in place, so an injection that failed after that
+     * point left its instructions behind for the next one.</p>
+     *
      * @param typeName    binary name of the target class
      * @param targetClass the loaded target class (cache key)
      */
     protected static CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
-        ClassNode cachedNode = InjectionCacheProxy.getNode(targetClass);
-        byte[] cachedBytecode = InjectionCacheProxy.contains(targetClass) ? InjectionCacheProxy.get(targetClass) : null;
-
-        if (cachedNode == null && cachedBytecode != null) {
-            ClassReader cr = new ClassReader(cachedBytecode);
-            ClassNode cn = new ClassNode();
-            cr.accept(cn, ClassReader.EXPAND_FRAMES);
-            InjectionCacheProxy.put(targetClass, cn);
-            return new CachedClass(cn, cachedBytecode, cr);
+        byte[] baseBytecode = InjectionCacheProxy.get(targetClass);
+        if (baseBytecode == null) {
+            baseBytecode = InjectionUtil.getOriginalClassBytes(typeName);
         }
-
-        if (cachedNode != null && cachedBytecode != null) {
-            ClassReader reader = new ClassReader(cachedBytecode);
-            return new CachedClass(cachedNode, cachedBytecode, reader);
-        }
-
-        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
-        ClassReader cr = new ClassReader(originalBytecode);
+        ClassReader cr = new ClassReader(baseBytecode);
         ClassNode cn = new ClassNode();
         cr.accept(cn, ClassReader.EXPAND_FRAMES);
-        return new CachedClass(cn, originalBytecode, cr);
+        return new CachedClass(cn, baseBytecode, cr);
     }
 
     public static class TargetInfo {
@@ -619,56 +599,50 @@ public abstract class AbstractMethodInjector {
         ctMethod.insertAt(foundLineNumber[0], src);
     }
 
+    /**
+     * Applies new bytecode to a loaded class, all or nothing.
+     *
+     * <p>The replay transformer serves the cache, so the new bytecode is published before
+     * retransforming. If the JVM rejects it (for example a {@code VerifyError}), the cache is put back
+     * to the previous state, otherwise the rejected bytes would become the base of every later
+     * injection and be replayed on every later retransform. The revert history only records
+     * injections that actually took effect.</p>
+     */
     protected void apply(Class<?> clazz, byte[] newBytecode, byte[] lastBytecode) throws UnmodifiableClassException {
+        InjectionCacheProxy.ensureReplayTransformer(inst);
+        byte[] previous = InjectionCacheProxy.get(clazz);
+        InjectionCacheProxy.put(clazz, newBytecode);
+        try {
+            inst.retransformClasses(clazz);
+        } catch (UnmodifiableClassException | RuntimeException | Error e) {
+            InjectionCacheProxy.restore(clazz, previous);
+            throw e;
+        }
+
         if (JNIIL.isStoreRevertByteCode()) {
             List<InjectionRecord> history = injectionRecords.computeIfAbsent(clazz, k -> Collections.synchronizedList(new ArrayList<>()));
             int nextCount = history.size() + 1;
             InjectionRecord record = new InjectionRecord(clazz, lastBytecode, nextCount);
             history.add(record);
         }
-
-        ensureReplayTransformer();
-        // The replay transformer reads from this cache, so publish the new bytecode before retransforming.
-        replayOwnedClasses.add(clazz);
-        InjectionCacheProxy.put(clazz, newBytecode);
-        inst.retransformClasses(clazz);
     }
 
     /**
-     * Stops replaying JNIIL bytecode for a class (used when its injection is reverted).
+     * Stops replaying JNIIL bytecode for a class.
      *
-     * <p>After this call the class no longer participates in the replay transformer, so an external
-     * {@code retransformClasses()} will see the reverted bytes instead of re-applying the injection.</p>
+     * <p>The replay transformer serves whatever {@link InjectionCacheProxy} holds, so this forgets the
+     * class's cached bytecode: the next {@code retransformClasses()} rebuilds it from the original
+     * bytes, and the next injection starts from the original class again.</p>
      */
     public static void stopReplay(Class<?> clazz) {
-        replayOwnedClasses.remove(clazz);
+        InjectionCacheProxy.remove(clazz);
     }
 
     /**
-     * Registers a single long-lived {@link ClassFileTransformer} that replays the latest bytecode
-     * JNIIL produced for every class it injected into.
-     *
-     * <p>{@code retransformClasses()} always starts from the <b>original</b> class bytes and then lets
-     * the retransform-capable transformers decide the final result. A transformer that is removed
-     * immediately after one injection therefore loses its work as soon as an unrelated library or
-     * agent retransforms the same class. Keeping exactly one transformer registered (instead of
-     * adding and removing a throwaway transformer per injection) makes JNIIL injections survive such
-     * external retransforms and stops leaking one transformer per call.</p>
-     *
-     * <p>The transformer is restricted to {@link #replayOwnedClasses}: classes injected by JNIIL
-     * itself. Anything else (for example {@code InvocationMonitor}, which computes its own bytecode
-     * from the current class bytes) is left untouched, because HotSpot also fires
-     * {@code ClassFileLoadHook} for {@code redefineClasses}, so replaying unrelated bytes there would
-     * silently undo another framework's redefinition.</p>
+     * Registers the single replay transformer (see {@link InjectionCacheProxy#ensureReplayTransformer}).
      */
     protected static void ensureReplayTransformer() {
-        if (!replayTransformerRegistered.compareAndSet(false, true)) return;
-        inst.addTransformer((loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
-            // classBeingRedefined == null means first load (not a retransform); nothing to replay.
-            if (classBeingRedefined == null) return null;
-            if (!replayOwnedClasses.contains(classBeingRedefined)) return null;
-            return InjectionCacheProxy.get(classBeingRedefined);
-        }, true);
+        InjectionCacheProxy.ensureReplayTransformer(inst);
     }
 
     /**

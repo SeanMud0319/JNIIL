@@ -309,8 +309,19 @@ public final class InvocationMonitor {
         cr.accept(cv, ClassReader.EXPAND_FRAMES);
 
         byte[] newBytes = cw.toByteArray();
-        redefineClass(targetClass, newBytes);
+
+        // redefineClasses() also runs the replay transformer, which serves the cache. Publishing after
+        // the redefinition let it hand back the previous bytes for classes JNIIL had already injected
+        // into, silently dropping the hook. Publish first, and put the cache back if the JVM refuses.
+        InjectionCacheProxy.ensureReplayTransformer(inst);
+        byte[] previous = InjectionCacheProxy.get(targetClass);
         InjectionCacheProxy.put(targetClass, newBytes);
+        try {
+            redefineClass(targetClass, newBytes);
+        } catch (Exception | Error e) {
+            InjectionCacheProxy.restore(targetClass, previous);
+            throw e;
+        }
     }
 
 

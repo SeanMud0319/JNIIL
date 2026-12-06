@@ -98,7 +98,8 @@ public class InstructionInjector extends AbstractMethodInjector {
 
         TargetInfo info = extractTargetInfo(insnInjectable, applyMethod);
         ClassLoader loader = getTargetLoader(info).unwrap();
-        Class<?> targetClass = Class.forName(info.typeName, true, loader);
+        // false: resolving a target must not run its static initializer before we instrument it.
+        Class<?> targetClass = Class.forName(info.typeName, false, loader);
 
         CachedClass cached = getCachedClass(info.typeName, targetClass);
         ClassNode cn = cached.node;
@@ -171,7 +172,6 @@ public class InstructionInjector extends AbstractMethodInjector {
         apply(targetClass, finalBytecode, baseBytecode);
         injectedClasses.add(info.typeName);
         InjectionCacheProxy.put(targetClass, finalBytecode);
-        InjectionCacheProxy.put(targetClass, cn);
 
     }
 

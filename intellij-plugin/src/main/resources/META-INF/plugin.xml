@@ -1,0 +1,44 @@
+<idea-plugin>
+    <id>top.nontage.jniil.intellij</id>
+    <name>JNIIL Support</name>
+    <vendor url="https://github.com/SeanMud0319/JNIIL">Nontage</vendor>
+
+    <description><![CDATA[
+    Editor support for <a href="https://github.com/SeanMud0319/JNIIL">JNIIL</a>, the Java runtime
+    instrumentation library.
+    <ul>
+        <li>Navigation, completion and rename for the class and method names in <code>@InjectMethodInfo</code>,
+            <code>@Accessor</code>, <code>@Invoker</code> and the name-based <code>UnsafeUtil</code> calls</li>
+        <li>Gutter icons from a hook to its target method, and from a target method to every hook injecting it</li>
+        <li>Inspections that report, while you type, the configuration errors JNIIL would otherwise only throw at
+            runtime: missing targets, wrong hook signatures, and JNIIL types used in the class that calls
+            <code>JNIILBootstrap.install()</code></li>
+    </ul>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- Offer this plugin when a project depends on JNIIL (needs the plugin to be on the Marketplace). -->
+        <dependencySupport kind="java" coordinate="top.nontage:jniil" displayName="JNIIL"/>
+
+        <psi.referenceContributor language="JAVA"
+                                  implementation="top.nontage.jniil.intellij.reference.JniilReferenceContributor"/>
+        <codeInsight.lineMarkerProvider language="JAVA"
+                                        implementationClass="top.nontage.jniil.intellij.marker.JniilLineMarkerProvider"/>
+
+        <localInspection language="JAVA" shortName="JniilHookTarget" groupName="JNIIL"
+                         displayName="Hook target JNIIL cannot find"
+                         enabledByDefault="true" level="ERROR"
+                         implementationClass="top.nontage.jniil.intellij.inspection.JniilHookTargetInspection"/>
+        <localInspection language="JAVA" shortName="JniilHookSignature" groupName="JNIIL"
+                         displayName="Hook method JNIIL rejects"
+                         enabledByDefault="true" level="ERROR"
+                         implementationClass="top.nontage.jniil.intellij.inspection.JniilHookSignatureInspection"/>
+        <localInspection language="JAVA" shortName="JniilInstallClass" groupName="JNIIL"
+                         displayName="JNIIL type used in the class that calls install()"
+                         enabledByDefault="true" level="WARNING"
+                         implementationClass="top.nontage.jniil.intellij.inspection.JniilInstallClassInspection"/>
+    </extensions>
+</idea-plugin>

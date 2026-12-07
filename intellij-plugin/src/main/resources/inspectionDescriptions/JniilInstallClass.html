@@ -1,0 +1,13 @@
+<html>
+<body>
+Reports JNIIL types used in the class that calls <code>JNIILBootstrap.install()</code>.
+<p><code>install()</code> moves part of JNIIL into the bootstrap classloader. The JVM may load the types a class
+uses while verifying it, which happens before <code>install()</code> runs, so such a type can end up in the
+application classloader as a second copy: its static state is separate and <code>catch</code> clauses stop matching.
+At runtime <code>JNIILPokaYoke</code> aborts with a <code>BootstrapException</code> when this happens.</p>
+<!-- tooltip end -->
+<p>Checked: field, local variable, parameter, <code>catch</code> and return types, and <code>new</code> expressions of
+the JNIIL classes that live in the bootstrap classloader. Class literals, method calls and nested classes are fine.
+Move the JNIIL code into a separate class that the <code>install()</code> class only calls.</p>
+</body>
+</html>

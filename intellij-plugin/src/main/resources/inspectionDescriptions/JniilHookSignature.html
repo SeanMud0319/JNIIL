@@ -1,0 +1,13 @@
+<html>
+<body>
+Reports hook methods JNIIL would reject with an <code>InjectionConfigException</code>:
+<ul>
+    <li>Functional hooks must be <code>public static void</code> and take exactly one <code>MethodInfo</code>
+        (<code>InvokeRedirectInfo</code> for <code>@InvokeRedirect</code>);</li>
+    <li>Functional hooks need <code>@InjectMethodInfo</code>;</li>
+    <li><code>@Capture</code> cannot be combined with <code>@Overwrite</code>;</li>
+    <li><code>InsnInjectable.apply</code> needs <code>@At</code>.</li>
+</ul>
+<!-- tooltip end -->
+</body>
+</html>

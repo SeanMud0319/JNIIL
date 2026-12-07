@@ -39,6 +39,7 @@ and zero-overhead reflection replacement.
 - [Additional APIs](#additional-apis)
 - [Error Handling](#error-handling)
 - [Reverting Injections](#reverting-injections)
+- [IntelliJ Plugin](#intellij-plugin)
 - [Project Structure](#project-structure)
 - [Build & Test](#build--test)
 - [License](#license)
@@ -442,9 +443,34 @@ InjectionReverter.revertInjection(history.get(0)); // back to the bytecode from 
 
 ---
 
+## IntelliJ Plugin
+
+The `intellij-plugin/` subproject is an IntelliJ IDEA plugin (2024.3 or newer) for code that uses JNIIL:
+
+- **Navigation, completion and rename** for the names JNIIL resolves at runtime: `targetMethodName`,
+  `targetTypeInternalName` (including `Outer$Inner`) and `targetMethodParams` of `@InjectMethodInfo`;
+  `@Accessor("field")` / `@Invoker("method")`, resolved against the classes the interface is used with in
+  `AccessorFactory.getAccessor(target, Iface.class)`; and the field or method names passed to
+  `UnsafeUtil.forceInvokeSlow` / `forceGetMH` / `forceSetMH`.
+- **Gutter icons in both directions:** from a hook to the method it injects, and from an injected method to every
+  hook that injects it.
+- **Inspections** for mistakes JNIIL would otherwise only report at runtime:
+  - a target class, method or overload JNIIL would not find (with a quick fix that selects an existing overload);
+  - Functional hooks that are not `public static void`, do not take a single `MethodInfo`, or lack
+    `@InjectMethodInfo`; `@Capture` with `@Overwrite`; `InsnInjectable.apply` without `@At`;
+  - JNIIL types used in the class that calls `JNIILBootstrap.install()`.
+
+Build it with `./gradlew :intellij-plugin:buildPlugin` and install the zip from
+`intellij-plugin/build/distributions/` via *Settings → Plugins → ⚙ → Install Plugin from Disk*, or try it in a
+sandbox IDE with `./gradlew :intellij-plugin:runIde`. Once it is published on the JetBrains Marketplace, IntelliJ
+suggests it automatically for projects that depend on `top.nontage:jniil`.
+
+---
+
 ## Project Structure
 
 ```
+intellij-plugin/           # IntelliJ IDEA plugin (separate Gradle subproject, Java 21)
 src/
 ├── main/java/top/nontage/jniil/
 │   ├── accessor/          # AccessorFactory and related classes
@@ -478,7 +504,7 @@ src/
 ### Gradle Tasks
 
 ```bash
-# Run all tests
+# Run all tests (the library, plus the IntelliJ plugin when Gradle runs on Java 17+)
 ./gradlew test
 
 # Run specific component tests
@@ -507,6 +533,11 @@ src/
 
 # Build shadow JAR
 ./gradlew shadowJar
+
+# IntelliJ plugin (needs a Gradle JVM of 17+; -PskipIntellijPlugin leaves the subproject out)
+./gradlew :intellij-plugin:test
+./gradlew :intellij-plugin:buildPlugin
+./gradlew :intellij-plugin:runIde
 
 # Publish to local Maven repository (requires a Java 11+ launcher)
 ./gradlew publishToMavenLocal
@@ -564,6 +595,7 @@ API。該函式庫支援執行時期方法修改、AOP 風格的方法攔截，�
 - [其他 API](#其他-api)
 - [錯誤處理](#錯誤處理)
 - [還原注入](#還原注入)
+- [IntelliJ 插件](#intellij-插件)
 - [專案結構](#專案結構)
 - [建置與測試](#建置與測試)
 - [授權條款](#授權條款)
@@ -952,9 +984,31 @@ InjectionReverter.revertInjection(history.get(0)); // 回到該次注入之前�
 
 ---
 
+## IntelliJ 插件
+
+`intellij-plugin/` 子專案是給使用 JNIIL 的程式碼用的 IntelliJ IDEA 插件（2024.3 以上）：
+
+- **跳轉、補全與重新命名**，支援 JNIIL 在執行時期才解析的名稱：`@InjectMethodInfo` 的 `targetMethodName`、
+  `targetTypeInternalName`（包含 `Outer$Inner`）和 `targetMethodParams`；`@Accessor("field")` / `@Invoker("method")`，
+  依照介面在 `AccessorFactory.getAccessor(target, Iface.class)` 中搭配的類別解析；以及傳給
+  `UnsafeUtil.forceInvokeSlow` / `forceGetMH` / `forceSetMH` 的欄位或方法名稱。
+- **雙向 gutter 圖示：** 從 hook 跳到它注入的方法，也能從被注入的方法跳到所有注入它的 hook。
+- **檢查**，把原本要到執行時期才會發現的錯誤提前標出來：
+  - JNIIL 找不到的目標類別、方法或 overload（附 quick fix，可直接選擇現有的 overload）；
+  - Functional hook 不是 `public static void`、參數不是單一個 `MethodInfo`，或缺少 `@InjectMethodInfo`；
+    `@Capture` 與 `@Overwrite` 同時使用；`InsnInjectable.apply` 缺少 `@At`；
+  - 在呼叫 `JNIILBootstrap.install()` 的類別中使用 JNIIL 型別。
+
+用 `./gradlew :intellij-plugin:buildPlugin` 建置，再從 *Settings → Plugins → ⚙ → Install Plugin from Disk* 安裝
+`intellij-plugin/build/distributions/` 裡的 zip；也可以用 `./gradlew :intellij-plugin:runIde` 在沙盒 IDE 中試用。
+上架 JetBrains Marketplace 之後，IntelliJ 會在專案依賴 `top.nontage:jniil` 時自動建議安裝。
+
+---
+
 ## 專案結構
 
 ```
+intellij-plugin/           # IntelliJ IDEA 插件（獨立的 Gradle 子專案，Java 21）
 src/
 ├── main/java/top/nontage/jniil/
 │   ├── accessor/          # AccessorFactory 及相關類別
@@ -988,7 +1042,7 @@ src/
 ### Gradle 任務
 
 ```bash
-# 執行所有測試
+# 執行所有測試（函式庫，以及 Gradle 在 Java 17+ 上執行時的 IntelliJ 插件）
 ./gradlew test
 
 # 執行特定元件的測試
@@ -1017,6 +1071,11 @@ src/
 
 # 建置 Shadow JAR
 ./gradlew shadowJar
+
+# IntelliJ 插件（Gradle 需在 Java 17+ 上執行；-PskipIntellijPlugin 會排除這個子專案）
+./gradlew :intellij-plugin:test
+./gradlew :intellij-plugin:buildPlugin
+./gradlew :intellij-plugin:runIde
 
 # 發布到本地 Maven 倉庫（需要 Java 11+ 的 Gradle 啟動 JVM）
 ./gradlew publishToMavenLocal

@@ -1,0 +1,19 @@
+<html>
+<body>
+Reports an <code>@InjectMethodInfo</code> whose target JNIIL would not find at runtime
+(an <code>InjectionTargetNotFoundException</code>).
+<p>JNIIL resolves the target like this:</p>
+<ul>
+    <li>the class comes from <code>targetType</code>, or from the binary name in <code>targetTypeInternalName</code>;</li>
+    <li>the parameters come from <code>targetMethodParamTypes</code>, or from <code>targetMethodParams</code>.
+        <b>An empty parameter list only matches the no-argument overload</b>, not any overload;</li>
+    <li>Functional and Instruction injection only see methods declared in the target class itself; Standard injection
+        also sees inherited public methods;</li>
+    <li><code>&lt;init&gt;</code> names the constructors.</li>
+</ul>
+<p>The quick fix sets <code>targetMethodParamTypes</code> to the parameters of an existing overload.</p>
+<!-- tooltip end -->
+<p>A target class given by name that is not on the project's classpath is only a weak warning: JNIIL looks it up
+at runtime, so it may legitimately exist only there.</p>
+</body>
+</html>

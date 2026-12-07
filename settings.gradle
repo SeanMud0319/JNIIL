@@ -1,2 +1,10 @@
 rootProject.name = 'JNIIL'
 
+// The IntelliJ plugin needs a Gradle JVM of 17+ (the IntelliJ Platform Gradle Plugin does not run on
+// older JVMs), while the library itself is still built and tested on Java 8/11. Only include the plugin
+// where it can be built, so Gradle runs on old JDKs keep working. -PskipIntellijPlugin leaves it out
+// entirely (the library's CI test matrix uses it, including the Gradle 9 entries for Java 25/26).
+boolean skipPlugin = startParameter.projectProperties.containsKey('skipIntellijPlugin')
+if (!skipPlugin && JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_17)) {
+    include 'intellij-plugin'
+}

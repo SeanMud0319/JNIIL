@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Injected method: a target ring with the hook arrow inside -->
+  <circle cx="8" cy="8" r="6" fill="none" stroke="#7F52FF" stroke-width="1.5"/>
+  <circle cx="8" cy="8" r="2.5" fill="#7F52FF"/>
+</svg>

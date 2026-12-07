@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -103,6 +104,32 @@ class InjectionStateTest {
 
         new StateTargets.RollbackTarget().run();
         assertEquals(Arrays.asList("good", "body"), StateTrace.snapshot());
+    }
+
+    @Test
+    @DisplayName("A failed @FillLocalVariableTable injection leaves nothing in the cache")
+    void failedFillLocalVariableTableLeavesNoTrace() {
+        Class<?> type = StateTargets.LvtFailTarget.class;
+
+        assertThrows(Throwable.class, () -> new FunctionalInjector().inject(new StateHooks.LvtFail()));
+
+        assertNull(InjectionCacheProxy.get(type),
+                "the filled bytecode is part of the failed injection and must not stay in the cache");
+    }
+
+    @Test
+    @DisplayName("The revert record of a @FillLocalVariableTable injection holds the class as it really was")
+    void fillLocalVariableTableRecordsRealPreviousBytecode() throws Exception {
+        Core.enableRevertStorage();
+        Class<?> type = StateTargets.LvtHistoryTarget.class;
+        byte[] before = Core.currentBytes(type);
+
+        new FunctionalInjector().inject(new StateHooks.LvtHistory());
+
+        new StateTargets.LvtHistoryTarget().run();
+        assertEquals(Arrays.asList("lvt", "body"), StateTrace.snapshot());
+        assertArrayEquals(before, Core.recordBytes(type, 0),
+                "the record must hold the bytecode the class had, not the filled copy that was never applied");
     }
 
     @Test
@@ -267,6 +294,14 @@ class InjectionStateTest {
             List<top.nontage.jniil.injector.revert.InjectionRecord> history =
                     top.nontage.jniil.injector.revert.InjectionRecord.getInjectionHistory(type);
             top.nontage.jniil.injector.revert.InjectionReverter.revertInjection(history.get(index));
+        }
+
+        static byte[] currentBytes(Class<?> type) {
+            return top.nontage.jniil.utils.InjectionUtil.getOriginalClassBytes(type);
+        }
+
+        static byte[] recordBytes(Class<?> type, int index) {
+            return top.nontage.jniil.injector.revert.InjectionRecord.getInjectionHistory(type).get(index).getBytecode();
         }
 
         static java.net.URL jniilJar() {

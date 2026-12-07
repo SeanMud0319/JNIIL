@@ -6,6 +6,7 @@ import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
 import top.nontage.jniil.annotations.At;
 import top.nontage.jniil.annotations.Before;
+import top.nontage.jniil.annotations.FillLocalVariableTable;
 import top.nontage.jniil.annotations.InjectMethodInfo;
 import top.nontage.jniil.injector.functional.MethodInfo;
 import top.nontage.jniil.injector.insn.InsnContext;
@@ -97,6 +98,27 @@ public class StateHooks {
             insns.add(new InsnNode(Opcodes.ICONST_0));
             insns.add(new InsnNode(Opcodes.ARETURN));
             return insns;
+        }
+    }
+
+    // ---- @FillLocalVariableTable ---------------------------------------------------------------
+
+    /** Fills the table, then fails: the target method does not exist. */
+    public static class LvtFail implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.LvtFailTarget.class, targetMethodName = "missing")
+        @FillLocalVariableTable
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("never");
+        }
+    }
+
+    public static class LvtHistory implements FunctionalInjectable {
+        @InjectMethodInfo(targetType = StateTargets.LvtHistoryTarget.class, targetMethodName = "run")
+        @FillLocalVariableTable
+        @Before
+        public static void before(MethodInfo info) {
+            StateTrace.add("lvt");
         }
     }
 

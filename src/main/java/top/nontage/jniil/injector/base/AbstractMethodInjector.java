@@ -119,10 +119,15 @@ public abstract class AbstractMethodInjector {
         if (baseBytecode == null) {
             baseBytecode = InjectionUtil.getOriginalClassBytes(typeName);
         }
-        ClassReader cr = new ClassReader(baseBytecode);
+        return parse(baseBytecode);
+    }
+
+    /** @return a fresh {@link CachedClass} parsed from {@code bytecode} */
+    protected static CachedClass parse(byte[] bytecode) {
+        ClassReader cr = new ClassReader(bytecode);
         ClassNode cn = new ClassNode();
         cr.accept(cn, ClassReader.EXPAND_FRAMES);
-        return new CachedClass(cn, baseBytecode, cr);
+        return new CachedClass(cn, bytecode, cr);
     }
 
     /**
@@ -331,11 +336,10 @@ public abstract class AbstractMethodInjector {
             if (ctClass.isFrozen()) ctClass.defrost();
 
             if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
-                if (modified != null && modified.length > 0) {
-                    ctClass.defrost();
-                    ctClass = pool.makeClass(new ByteArrayInputStream(modified));
-                }
+                // Built from the same base as this injection; published only through apply() below.
+                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(lastBytecode, info.typeName, false);
+                ctClass.defrost();
+                ctClass = pool.makeClass(new ByteArrayInputStream(modified));
             }
 
             ctClass = modifyCtClassBeforeInsertCode(ctClass, injectable);

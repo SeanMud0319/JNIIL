@@ -100,14 +100,15 @@ public class FunctionalInjector extends AbstractMethodInjector {
                     isClassLoaderCompatible(injectableInstance.getClass(), targetClass);
                 }
 
-                if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-                    byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(targetClass, false);
-                    if (modified != null && modified.length > 0) {
-                        InjectionCacheProxy.put(targetClass, modified);
-                    }
-                }
-
                 CachedClass cached = getCachedClass(info.typeName, targetClass);
+                // What the class really has now: recorded for reverts, and restored if anything fails.
+                byte[] currentBytecode = cached.bytecode;
+                if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
+                    // The filled table is part of this injection: build on it, but publish it only
+                    // together with the injection itself (through apply below).
+                    cached = parse(new LocalVariableTableFiller()
+                            .fillLocalVariableNames(currentBytecode, info.typeName, false));
+                }
                 ClassNode cn = cached.node;
                 ClassReader cr = cached.reader;
                 byte[] baseBytecode = cached.bytecode;
@@ -174,7 +175,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
                     InjectionUtil.dumpClass(finalBytecode, new File(JNIIL.getMethodOutputDir(), relativePath).getAbsolutePath());
                 }
 
-                apply(targetClass, finalBytecode, baseBytecode);
+                apply(targetClass, finalBytecode, currentBytecode);
                 injectedClasses.add(info.typeName);
                 InjectionCacheProxy.put(targetClass, finalBytecode);
             }

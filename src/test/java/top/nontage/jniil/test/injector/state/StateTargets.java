@@ -27,6 +27,20 @@ public class StateTargets {
         }
     }
 
+    /** A failing @FillLocalVariableTable injection must not leave the filled bytes behind. */
+    public static class LvtFailTarget {
+        public void run() {
+            StateTrace.add("body");
+        }
+    }
+
+    /** The revert record of a @FillLocalVariableTable injection must hold the class as it really was. */
+    public static class LvtHistoryTarget {
+        public void run() {
+            StateTrace.add("body");
+        }
+    }
+
     /** Functional injection first, InvocationMonitor afterwards. */
     public static class MonitorMixTarget {
         public void run() {

@@ -6,6 +6,11 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.AdviceAdapter;
 import org.objectweb.asm.commons.Method;
 
+/**
+ * Adds the {@code InvocationMonitor} dispatch call at method entry.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class InvocationMethodAdapter extends AdviceAdapter {
     private final String methodKey;
     private final Type returnType;

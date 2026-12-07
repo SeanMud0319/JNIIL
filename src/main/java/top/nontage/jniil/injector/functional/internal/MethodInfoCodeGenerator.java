@@ -1,5 +1,6 @@
 package top.nontage.jniil.injector.functional.internal;
 
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
@@ -12,6 +13,11 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
+/**
+ * Generates the instructions that build a {@code MethodInfo}, call a Functional hook and apply its changes.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class MethodInfoCodeGenerator {
 
     private final Method injectionMethod;
@@ -89,18 +95,18 @@ public class MethodInfoCodeGenerator {
                 && opcode != Opcodes.INVOKEVIRTUAL
                 && opcode != Opcodes.INVOKESPECIAL
                 && opcode != Opcodes.INVOKEINTERFACE) {
-            throw new IllegalArgumentException(
+            throw new InjectionConfigException(
                     "@InvokeRedirect anchor must be a method invocation, got opcode " + opcode);
         }
 
         Class<?>[] userParams = injectionMethod.getParameterTypes();
         if (userParams.length != 1 || userParams[0] != InvokeRedirectInfo.class) {
-            throw new IllegalArgumentException(
+            throw new InjectionConfigException(
                     "@InvokeRedirect hook must have exactly one parameter of type InvokeRedirectInfo. Found: "
                             + Arrays.toString(userParams));
         }
         if (!Modifier.isStatic(injectionMethod.getModifiers())) {
-            throw new IllegalArgumentException("@InvokeRedirect hook must be static");
+            throw new InjectionConfigException("@InvokeRedirect hook " + injectionMethod.getName() + " must be static");
         }
 
         Type[] argTypes = Type.getArgumentTypes(anchor.desc);
@@ -508,7 +514,7 @@ public class MethodInfoCodeGenerator {
                 ));
 
                 if (varType == null) {
-                    throw new IllegalStateException(
+                    throw new InjectionConfigException(
                             "Failed to infer type for local variable capture: " + capture + " (slot " + slot + ")\n" +
                                     "Method: " + targetMethod.name + targetMethod.desc + "\n" +
                                     "Solution: Use explicit type in @Capture (e.g., @Capture({\"=4:F\"}) to specify float)"
@@ -641,14 +647,14 @@ public class MethodInfoCodeGenerator {
                 Type type = parseTypeCode(typeCode);
                 return new ParsedCapture(capture, type, slot);
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Invalid slot number in @Capture: " + capture);
+                throw new InjectionConfigException("Invalid slot number in @Capture: " + capture, e);
             }
         } else {
             try {
                 int slot = Integer.parseInt(rest);
                 return new ParsedCapture(capture, null, slot);
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Invalid slot index in @Capture: " + capture);
+                throw new InjectionConfigException("Invalid slot index in @Capture: " + capture, e);
             }
         }
     }
@@ -679,7 +685,7 @@ public class MethodInfoCodeGenerator {
                 if (typeCode.contains(".")) {
                     return Type.getType("L" + typeCode.replace('.', '/') + ";");
                 }
-                throw new IllegalArgumentException("Unknown type code: " + typeCode);
+                throw new InjectionConfigException("Unknown type code in @Capture: " + typeCode);
         }
     }
 

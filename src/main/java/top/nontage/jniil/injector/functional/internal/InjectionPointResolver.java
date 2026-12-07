@@ -1,5 +1,6 @@
 package top.nontage.jniil.injector.functional.internal;
 
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
 import org.objectweb.asm.util.Printer;
@@ -10,6 +11,11 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Finds where a Functional hook call goes in the target method and inserts it there.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class InjectionPointResolver {
 
     private final MethodNode targetMethod;
@@ -32,13 +38,13 @@ public class InjectionPointResolver {
         if (before != null) return InjectionType.BEFORE;
         if (after != null) return InjectionType.AFTER;
         if (at != null && at.override()) {
-            throw new UnsupportedOperationException("Override attribute is not available in FunctionalInjector.");
+            throw new InjectionConfigException("@At(override = true) is only supported by InstructionInjector, not by FunctionalInjector");
         }
         if (at != null && at.line() >= 0) return InjectionType.AT_LINE;
         if (at != null && at.opcode() != At.UNSET_OPCODE) return InjectionType.AT_OPCODE;
         if (overwrite != null) return InjectionType.OVERWRITE;
         if (invokeRedirect != null) return InjectionType.INVOKE_REDIRECT;
-        throw new IllegalArgumentException("Missing injection point annotation (@Before, @After, @At, @Overwrite or @InvokeRedirect)");
+        throw new InjectionConfigException("Missing injection point annotation (@Before, @After, @At, @Overwrite or @InvokeRedirect)");
     }
 
     public int getInjectionLine() {
@@ -167,7 +173,7 @@ public class InjectionPointResolver {
 
         AbstractInsnNode anchor = AnchorFinder.findAnchorByAt(targetMethod, redirectAt);
         if (!(anchor instanceof MethodInsnNode)) {
-            throw new IllegalStateException(
+            throw new InjectionConfigException(
                     "@InvokeRedirect matched a non-method instruction: " + anchor.getClass().getSimpleName());
         }
         targetMethod.instructions.insertBefore(anchor, toInsert);
@@ -223,7 +229,7 @@ public class InjectionPointResolver {
 
         AbstractInsnNode anchor = AnchorFinder.findAnchorByAt(targetMethod, redirectAt);
         if (!(anchor instanceof MethodInsnNode)) {
-            throw new IllegalStateException(
+            throw new InjectionConfigException(
                     "@InvokeRedirect matched a non-method instruction: " + anchor.getClass().getSimpleName());
         }
         return (MethodInsnNode) anchor;

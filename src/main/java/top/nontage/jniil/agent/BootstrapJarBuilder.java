@@ -13,6 +13,13 @@ import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+/**
+ * Builds the filtered jar appended to the bootstrap class path by {@link JNIILBootstrap}: only the
+ * classes that must be shared by every class loader (exceptions, cache, monitor, annotations,
+ * interfaces, the hook-side utilities and relocated libraries) are copied.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class BootstrapJarBuilder {
 
     /**
@@ -23,6 +30,12 @@ public class BootstrapJarBuilder {
 
     private static boolean hasRelocated = false;
 
+    /**
+     * @param originalJar the JNIIL jar (or shaded application jar)
+     * @return a temporary jar holding the bootstrap classes, deleted on JVM exit or by
+     * {@link #cleanupTempJars()}
+     * @throws IOException if {@code originalJar} cannot be read or the new jar cannot be written
+     */
     public static File createFilteredBootstrapJar(File originalJar) throws IOException {
         cleanupTempJars();
         hasRelocated = false;
@@ -101,6 +114,9 @@ public class BootstrapJarBuilder {
         if (className.startsWith("top.nontage.jniil.interfaces")) return true;
         if (className.startsWith("top.nontage.jniil.monitor")) return true;
         if (className.startsWith("top.nontage.jniil.injector.cache")) return true;
+        // BootstrapException is thrown before this jar exists and must only ever exist in the
+        // application loader (see its Javadoc).
+        if (className.equals("top.nontage.jniil.exception.BootstrapException")) return false;
         if (className.startsWith("top.nontage.jniil.exception")) return true;
         if (className.startsWith("top.nontage.jniil.utils.UnsafeUtil")) return true;
         // JdkAccess is the Unsafe/Module bridge used by UnsafeUtil; it must be visible from the

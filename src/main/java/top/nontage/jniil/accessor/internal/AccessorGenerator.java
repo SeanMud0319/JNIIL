@@ -8,6 +8,7 @@ import top.nontage.jniil.accessor.AccessorFactory;
 import top.nontage.jniil.annotations.Accessor;
 import top.nontage.jniil.annotations.BootAccessor;
 import top.nontage.jniil.annotations.Invoker;
+import top.nontage.jniil.exception.AccessorException;
 import top.nontage.jniil.utils.DebugUtil;
 import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.UnsafeUtil;
@@ -23,6 +24,12 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * Generates and caches accessor implementations for {@link top.nontage.jniil.annotations.Accessor}
+ * interfaces. Use {@link top.nontage.jniil.accessor.AccessorFactory} instead of this class.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class AccessorGenerator {
     private static final String MAGIC_ACCESSOR_PATH;
     private static final boolean IS_LEGACY_STRATEGY;
@@ -54,7 +61,8 @@ public class AccessorGenerator {
                 try {
                     c = Class.forName("jdk.internal.reflect.DelegatingClassLoader");
                 } catch (ClassNotFoundException ex) {
-                    throw new RuntimeException(ex);
+                    throw new AccessorException("Neither sun.reflect nor jdk.internal.reflect.DelegatingClassLoader"
+                            + " exists on this JVM; the legacy accessor strategy cannot be used", ex);
                 }
             }
             Object loader = UnsafeUtil.forceNewInstance(c,
@@ -77,14 +85,28 @@ public class AccessorGenerator {
      */
     private static final ConcurrentHashMap<ClassKey, Class<?>> ACCESSOR_CLASS_CACHE = new ConcurrentHashMap<>();
 
+    /**
+     * Generates (once per target class and interface) and instantiates an accessor for {@code instance}.
+     *
+     * @throws AccessorException if the interface is declared incorrectly for the target, or the accessor
+     *                           class cannot be generated or defined
+     */
     @SuppressWarnings("unchecked")
-    public static <T> T registerAccessor(Object instance, Class<T> accessorInterface) throws Throwable {
+    public static <T> T registerAccessor(Object instance, Class<T> accessorInterface) {
         Class<?> targetClass = instance.getClass();
         ClassKey key = new ClassKey(targetClass, accessorInterface);
 
         Class<?> accessorImpl = ACCESSOR_CLASS_CACHE.get(key);
         if (accessorImpl == null) {
-            Class<?> created = createAccessorClass(targetClass, accessorInterface);
+            Class<?> created;
+            try {
+                created = createAccessorClass(targetClass, accessorInterface);
+            } catch (AccessorException e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new AccessorException("Failed to define accessor " + accessorInterface.getName()
+                        + " for " + targetClass.getName() + ": " + e, e);
+            }
             Class<?> raced = ACCESSOR_CLASS_CACHE.putIfAbsent(key, created);
             accessorImpl = raced != null ? raced : created;
         }
@@ -108,7 +130,7 @@ public class AccessorGenerator {
         }
 
         if (targetClass.getClassLoader() == null && !accessorInterface.isAnnotationPresent(BootAccessor.class)) {
-            throw new UnsupportedOperationException(
+            throw new AccessorException(
                     "Cannot generate accessor for class in Bootstrap ClassLoader: " + targetClass.getName() +
                             ". The accessor interface " + accessorInterface.getName() +
                             " must be annotated with @BootAccessor to be defined in Bootstrap."
@@ -175,7 +197,7 @@ public class AccessorGenerator {
             );
             return hiddenLookup.lookupClass();
         } catch (IllegalAccessException e) {
-            throw new UnsupportedOperationException(
+            throw new AccessorException(
                     "Cannot access " + targetClass.getName() +
                             " for hidden class definition. Add 'opens' directive if using modules.", e);
         }
@@ -208,7 +230,7 @@ public class AccessorGenerator {
                 } else if (invoker != null) {
                     generateInvokerMethod(cw, targetClassPath, targetInternalName, targetClass, method, invoker);
                 } else {
-                    throw new RuntimeException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
+                    throw new AccessorException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
                 }
             }
 
@@ -219,8 +241,10 @@ public class AccessorGenerator {
             data.bytes = cw.toByteArray();
             return data;
 
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to generate bytecode for " + accessorInterface.getName()
+        } catch (AccessorException e) {
+            throw e;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new AccessorException("Failed to generate bytecode for " + accessorInterface.getName()
                     + ": " + e.getMessage(), e);
         }
     }
@@ -231,14 +255,14 @@ public class AccessorGenerator {
         boolean isGetter = method.getParameterCount() == 0 && method.getReturnType() != void.class;
 
         if (!isSetter && !isGetter) {
-            throw new RuntimeException("Accessor method must be getter or setter: " + method);
+            throw new AccessorException("Accessor method must be getter or setter: " + method);
         }
 
         Field targetField;
         try {
             targetField = findField(targetClass, fieldName);
         } catch (NoSuchFieldException e) {
-            throw new RuntimeException("Field not found: " + fieldName + " in " + targetClass.getName()
+            throw new AccessorException("Field not found: " + fieldName + " in " + targetClass.getName()
                     + " (searched the class and its superclasses)", e);
         }
 
@@ -248,12 +272,12 @@ public class AccessorGenerator {
         if (accessor.isStatic() != targetIsStatic) {
             String expected = accessor.isStatic() ? "static" : "instance";
             String actual = targetIsStatic ? "static" : "instance";
-            throw new RuntimeException("Accessor mismatch: annotation declares " + expected +
+            throw new AccessorException("Accessor mismatch: annotation declares " + expected +
                     " but field '" + fieldName + "' is " + actual);
         }
 
         if (isSetter && Modifier.isFinal(targetField.getModifiers())) {
-            throw new RuntimeException("Cannot generate a setter for final field '" + fieldName
+            throw new AccessorException("Cannot generate a setter for final field '" + fieldName
                     + "' of " + targetClass.getName()
                     + ". Use UnsafeUtil.forceSet or a VarHandle instead.");
         }
@@ -426,7 +450,7 @@ public class AccessorGenerator {
                 } else if (invoker != null) {
                     generateInvokerMethod(cw, targetClassPath, targetInternalName, targetClass, method, invoker);
                 } else {
-                    throw new RuntimeException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
+                    throw new AccessorException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
                 }
             }
 
@@ -437,8 +461,10 @@ public class AccessorGenerator {
             data.bytes = cw.toByteArray();
             return data;
 
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to generate bytecode for " + accessorInterface.getName()
+        } catch (AccessorException e) {
+            throw e;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new AccessorException("Failed to generate bytecode for " + accessorInterface.getName()
                     + ": " + e.getMessage(), e);
         }
     }
@@ -510,7 +536,7 @@ public class AccessorGenerator {
                 try {
                     return Class.forName(className, false, classLoader);
                 } catch (ClassNotFoundException e) {
-                    throw new RuntimeException("Cannot load class: " + className, e);
+                    throw new AccessorException("Cannot load class: " + className, e);
                 }
         }
     }

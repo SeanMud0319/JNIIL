@@ -4,8 +4,17 @@ import java.io.*;
 import java.util.jar.*;
 import java.nio.file.Files;
 
+/**
+ * Jar helpers.
+ */
 public class JarUtil {
 
+    /**
+     * Writes the class files of {@code classes} into a new temporary jar (deleted on JVM exit).
+     *
+     * @return the jar file
+     * @throws IOException if a class file cannot be found or the jar cannot be written
+     */
     public static File createTempJar(Class<?>... classes) throws IOException {
         File tempJar = Files.createTempFile("jniil-boot-", ".jar").toFile();
         tempJar.deleteOnExit();

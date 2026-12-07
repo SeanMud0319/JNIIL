@@ -1,6 +1,7 @@
 package top.nontage.jniil.accessor;
 
 import top.nontage.jniil.accessor.internal.AccessorGenerator;
+import top.nontage.jniil.exception.AccessorException;
 
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
@@ -28,7 +29,17 @@ public class AccessorFactory {
     }
 
     /**
-     * @return an accessor for {@code instance}, cached per (instance, accessor interface)
+     * Returns an accessor for {@code instance}, cached per (instance, accessor interface).
+     *
+     * @param instance          the object whose members the accessor reads, writes or invokes
+     * @param accessorInterface interface whose methods are annotated with {@code @Accessor} or
+     *                          {@code @Invoker}
+     * @return the accessor
+     * @throws IllegalArgumentException if an argument is {@code null} or {@code accessorInterface} is not an
+     *                                  interface
+     * @throws AccessorException        if the interface does not match the target (missing field, static
+     *                                  mismatch, setter for a final field, unannotated method) or the
+     *                                  accessor class cannot be generated or defined
      */
     public static <T> T getAccessor(Object instance, Class<T> accessorInterface) {
         if (instance == null) {
@@ -56,13 +67,7 @@ public class AccessorFactory {
                 CACHE.put(new InstanceKey(instance, TARGET_QUEUE), perInterface);
             }
 
-            Object created;
-            try {
-                created = AccessorGenerator.registerAccessor(instance, accessorInterface);
-            } catch (Throwable e) {
-                throw new RuntimeException("Failed to create accessor " + accessorInterface.getName()
-                        + " for " + instance.getClass().getName(), e);
-            }
+            Object created = AccessorGenerator.registerAccessor(instance, accessorInterface);
             perInterface.put(accessorInterface, new AccessorRef(created));
             return accessorInterface.cast(created);
         }

@@ -65,6 +65,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * <br>All plugins using different ClassLoaders share a single global cache,
  * avoiding duplicated injections and preventing second injections from overriding
  * the first one.
+ *
+ * <h2>What is shared, and what it means</h2>
+ * <ul>
+ *     <li><b>Bytecode cache</b>: the single source of truth for every class JNIIL changed. Each change
+ *     builds on it, and the replay transformer ({@link #ensureReplayTransformer}) serves it to the JVM, so
+ *     the class keeps JNIIL's bytecode across later retransforms by other agents. A class that is not in
+ *     the cache is never touched.</li>
+ *     <li><b>Per-class locks</b> ({@link #lockFor(Class)}): every read-modify-write of a class holds its
+ *     lock, across injectors, {@code InvocationMonitor}, reverts and JNIIL copies.</li>
+ *     <li><b>Revert history</b> ({@link #recordHistory}, {@link #history}): weak per class, so it does not
+ *     keep unloaded classes alive.</li>
+ * </ul>
+ * <p>A {@link Class} is keyed by {@code loaderId|binaryName}, so same-named classes of different loaders
+ * never share an entry. The {@code String} overloads key by the plain binary name: a separate entry that
+ * JNIIL itself never uses, kept for compatibility. If the shared class cannot be defined or bound, a warning is printed and this copy of JNIIL falls
+ * back to its own maps (changes are then not shared with other copies).</p>
  */
 public class InjectionCacheProxy implements Opcodes {
     private static Map<String, byte[]> CACHE;
@@ -325,16 +341,32 @@ public class InjectionCacheProxy implements Opcodes {
     @Deprecated
     public static void put(Class<?> clazz, ClassNode node) { NODE_CACHE.put(key(clazz), node); }
 
+    /** @return the bytecode JNIIL last applied to {@code clazz}, or {@code null} if JNIIL never changed it */
     public static byte[] get(Class<?> clazz) { return CACHE.get(key(clazz)); }
+    /** @return the bytecode stored under the plain class name (see the class documentation), or {@code null} */
     public static byte[] get(String className) { return CACHE.get(key(className)); }
+    /** @deprecated nodes are no longer cached; see {@link #put(String, ClassNode)} */
+    @Deprecated
     public static ClassNode getNode(String className) { return NODE_CACHE.get(key(className)); }
+    /** @deprecated nodes are no longer cached; see {@link #put(String, ClassNode)} */
+    @Deprecated
     public static ClassNode getNode(Class<?> clazz) { return NODE_CACHE.get(key(clazz)); }
+    /** @deprecated nodes are no longer cached; see {@link #put(String, ClassNode)} */
+    @Deprecated
     public static ClassNode removeNode(String className) { return NODE_CACHE.remove(key(className)); }
+    /** @deprecated nodes are no longer cached; see {@link #put(String, ClassNode)} */
+    @Deprecated
     public static ClassNode removeNode(Class<?> clazz) { return NODE_CACHE.remove(key(clazz)); }
 
+    /** @return whether JNIIL changed {@code clazz} (and therefore replays its bytecode) */
     public static boolean contains(Class<?> clazz) { return CACHE.containsKey(key(clazz)); }
+    /** @return whether bytecode is stored under the plain class name (see {@link #get(String)}) */
     public static boolean contains(String className) { return CACHE.containsKey(key(className)); }
+    /** @deprecated nodes are no longer cached; see {@link #put(String, ClassNode)} */
+    @Deprecated
     public static boolean containsNode(String className) { return NODE_CACHE.containsKey(key(className)); }
+    /** @deprecated nodes are no longer cached; see {@link #put(String, ClassNode)} */
+    @Deprecated
     public static boolean containsNode(Class<?> clazz) { return NODE_CACHE.containsKey(key(clazz)); }
 
     /**

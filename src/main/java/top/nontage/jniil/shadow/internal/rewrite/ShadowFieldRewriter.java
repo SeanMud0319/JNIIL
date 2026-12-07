@@ -1,5 +1,6 @@
 package top.nontage.jniil.shadow.internal.rewrite;
 
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -8,6 +9,11 @@ import top.nontage.jniil.shadow.internal.metadata.FieldKey;
 import top.nontage.jniil.shadow.internal.metadata.ShadowContext;
 import top.nontage.jniil.shadow.internal.metadata.ShadowFieldInfo;
 
+/**
+ * Rewrites accesses to {@code @Shadow} fields into {@code invokedynamic} calls.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class ShadowFieldRewriter {
 
     private final ShadowContext context;
@@ -38,7 +44,7 @@ public class ShadowFieldRewriter {
                 boolean isPut = fi.getOpcode() == Opcodes.PUTFIELD || fi.getOpcode() == Opcodes.PUTSTATIC;
 
                 if (info.isViewOnly && isPut) {
-                    throw new IllegalStateException("Attempted to write to a @ViewOnly shadow field '" + fi.name +
+                    throw new InjectionConfigException("Attempted to write to a @ViewOnly shadow field '" + fi.name +
                             "' in method '" + method.name + "' of class '" + shadowOwner.replace('/', '.') + "'");
                 }
 

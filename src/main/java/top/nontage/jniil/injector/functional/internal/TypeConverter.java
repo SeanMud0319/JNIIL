@@ -4,6 +4,11 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
 
+/**
+ * ASM helpers for loading, boxing and unboxing values by type.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class TypeConverter {
 
     public static void loadLocalVar(InsnList list, MethodNode method, int slot) {

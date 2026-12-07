@@ -1,5 +1,8 @@
 package top.nontage.jniil.injector.functional;
 
+import top.nontage.jniil.exception.ClassRedefinitionException;
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.tree.AbstractInsnNode;
@@ -27,17 +30,56 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Injects calls to Java hook methods declared on a {@link FunctionalInjectable}.
+ *
+ * <p>Each hook method is a {@code public static} method with {@code @InjectMethodInfo} and a placement
+ * annotation. The injector rewrites the target method (through ASM) to call the hook with a
+ * {@link MethodInfo} carrying {@code this}, the arguments and any captured locals, then applies what the
+ * hook changed (arguments, locals, return value, cancellation). The hook class must be visible from the
+ * target's class loader.</p>
+ *
+ * <p>Like every injector, a change is applied atomically per hook method: see {@link AbstractMethodInjector}.</p>
+ */
 public class FunctionalInjector extends AbstractMethodInjector {
 
     @Override
-    public void inject(Object... injectable) throws Exception {
+    public void inject(Object... injectable) {
         for (Object i : injectable) this.inject(i);
     }
 
+    /**
+     * Applies every hook method of a {@link FunctionalInjectable}, in the order
+     * {@link Class#getMethods()} returns them. Each hook method is applied (and can fail) on its own:
+     * when one fails, the hook methods applied before it stay applied.
+     *
+     * @param injectableInstance a {@link FunctionalInjectable}
+     * @throws InjectionConfigException          if a hook method is declared incorrectly
+     * @throws InjectionTargetNotFoundException  if a target class, method, anchor or local does not exist
+     * @throws BytecodeVerifyException           if the pre-flight verifier rejects the result
+     * @throws ClassRedefinitionException        if the JVM rejects the result
+     * @throws InjectionException                for any other failure while building the new bytecode
+     * @throws IllegalArgumentException          if {@code injectableInstance} is {@code null} or not a
+     *                                           {@link FunctionalInjectable}
+     */
     @Override
-    public void inject(Object injectableInstance) throws Exception {
+    public void inject(Object injectableInstance) {
+        try {
+            injectFunctional(injectableInstance);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Exception e) {
+            throw translate("Functional injection of " + injectableInstance.getClass().getName(), e);
+        }
+    }
+
+    private void injectFunctional(Object injectableInstance) throws Exception {
+        if (injectableInstance == null) {
+            throw new IllegalArgumentException("Injectable cannot be null");
+        }
         if (!(injectableInstance instanceof FunctionalInjectable)) {
-            throw new InjectionException("Class: " + injectableInstance.getClass().getName() + " needs to implement FunctionalInjectable");
+            throw new IllegalArgumentException("Class " + injectableInstance.getClass().getName()
+                    + " must implement FunctionalInjectable to be used with FunctionalInjector");
         }
 
         FunctionalInjectable funInjectable = (FunctionalInjectable) injectableInstance;
@@ -73,7 +115,8 @@ public class FunctionalInjector extends AbstractMethodInjector {
                 MethodNode targetMethod = findTargetMethod(cn, info);
 
                 if (targetMethod == null) {
-                    throw new NoSuchMethodException(info.methodName + " in " + info.typeName);
+                    throw new InjectionTargetNotFoundException("Method " + info.methodName + " with parameters "
+                            + java.util.Arrays.toString(info.methodParams) + " not found in " + info.typeName);
                 }
 
                 InjectionPointResolver resolver = new InjectionPointResolver(targetMethod, method);
@@ -82,7 +125,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
 
                 if (localsToCapture.length > 0 && resolver.getType() != InjectionPointResolver.InjectionType.AT_OPCODE) {
                     if (resolver.getType() == InjectionPointResolver.InjectionType.OVERWRITE) {
-                        throw new IllegalStateException(String.format(
+                        throw new InjectionConfigException(String.format(
                                 "Injection error in method %s: Cannot capture local variable names using @Capture when using @Overwrite, " +
                                         "because the entire method body is being cleared and local variable tables will be invalidated.",
                                 targetMethod.name
@@ -162,8 +205,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
             }
         };
 
-        cn.accept(cw);
-        byte[] finalBytecode = cw.toByteArray();
+        byte[] finalBytecode = assemble(cn, cw, typeName);
 
         if (JNIIL.isBytecodeVerifying()) {
             BytecodeVerifier.verify(typeName, originalBytecode, finalBytecode);
@@ -200,13 +242,13 @@ public class FunctionalInjector extends AbstractMethodInjector {
 
     private void checkMethod(Method method) {
         if (!Modifier.isPublic(method.getModifiers())) {
-            throw new IllegalStateException("Injection method must be public: " + method.getName());
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName() + " must be public");
         }
         if (!Modifier.isStatic(method.getModifiers())) {
-            throw new IllegalStateException("Injection method must be static: " + method.getName());
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName() + " must be static");
         }
         if (method.getReturnType() != void.class) {
-            throw new IllegalStateException("Injection method return type must be void: " + method.getName());
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName() + " must return void");
         }
     }
 
@@ -218,7 +260,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
         try {
             Class.forName(injectableClass.getName(), false, targetLoader);
         } catch (ClassNotFoundException e) {
-            throw new InjectionException(
+            throw new InjectionConfigException(
                     "\n[JNIIL-CLASSLOADER-ISOLATION] ClassLoader isolation conflict detected!\n" +
                             "═══════════════════════════════════════════════════════════════════════\n" +
                             "  Injectable class: " + injectableClass.getName() + "\n" +

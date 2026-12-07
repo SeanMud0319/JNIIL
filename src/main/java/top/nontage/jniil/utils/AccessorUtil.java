@@ -11,9 +11,14 @@ import java.util.Set;
 import static org.objectweb.asm.Opcodes.ACC_INTERFACE;
 import static org.objectweb.asm.Opcodes.ASM9;
 
-// You should NOT use this.
-// Invoke from AccessorInitializer.DefineClassPatch = Invoke from ClassLoader.defineClass
+/**
+ * Helpers called from the bytecode JNIIL injects into {@code ClassLoader.defineClass} for
+ * {@link top.nontage.jniil.annotations.BootAccessor}. Lives in the bootstrap jar so every loader can see it.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class AccessorUtil {
+    /** @return whether {@code className} belongs to the JDK (never scanned for boot accessors) */
     public static boolean isExcludedPrefix(String className) {
         for (String prefix : EXCLUDED_PREFIXES) {
             if (className.startsWith(prefix)) return true;
@@ -43,6 +48,10 @@ public class AccessorUtil {
         throwable.printStackTrace(System.err);
     }
 
+    /**
+     * @return whether {@code classBytes} is an interface annotated with {@code @BootAccessor}; unreadable
+     * bytes return {@code false} (this runs inside class loading and must not throw)
+     */
     public static boolean hasInterfaceAndAnnotation(byte[] classBytes) {
         try {
             ClassReader cr = new ClassReader(classBytes);

@@ -1,6 +1,7 @@
 package top.nontage.jniil.agent;
 
 import top.nontage.jniil.JNIIL;
+import top.nontage.jniil.exception.BootstrapException;
 import top.nontage.jniil.utils.DebugUtil;
 import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.JdkAccess;
@@ -31,20 +32,20 @@ import java.util.zip.ZipOutputStream;
  *
  * <h3>Requirements &amp; JVM Compatibility</h3>
  * <ul>
- *   <li><b>Java 8 (JDK only)</b> ??Requires <code>tools.jar</code> to be present.
+ *   <li><b>Java 8 (JDK only)</b> -Requires <code>tools.jar</code> to be present.
  *       If running under a JRE, this class will attempt to load <code>../lib/tools.jar</code>
  *       manually. Actual availability depends on whether the runtime distribution includes it.
  *   </li>
  *
- *   <li><b>Java 9+</b> ??Requires the JVM to provide the <code>jdk.attach</code> module.
+ *   <li><b>Java 9+</b> -Requires the JVM to provide the <code>jdk.attach</code> module.
  *       Most full JDK distributions include it; minimal or stripped-down runtimes do not.
  *   </li>
  *
- *   <li><b>Java 9+</b> ??Self-attach requires the following system property:
+ *   <li><b>Java 9+</b> -Self-attach requires the following system property:
  *       <pre>-Djdk.attach.allowAttachSelf=true</pre>
  *   </li>
  *
- *   <li><b>Java 9+</b> ??Some JVMs also require opening internal modules:
+ *   <li><b>Java 9+</b> -Some JVMs also require opening internal modules:
  *       <pre>
  *       --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
  *       --add-opens java.base/sun.management=ALL-UNNAMED
@@ -91,12 +92,12 @@ import java.util.zip.ZipOutputStream;
  *
  * <h3>Platform Notes</h3>
  * <ul>
- *   <li><b>Linux</b> ??Attaching to the current process may be blocked by kernel security
+ *   <li><b>Linux</b> -Attaching to the current process may be blocked by kernel security
  *       restrictions. If attachment fails with <code>IOException</code>, ensure that
  *       <code>/proc/sys/kernel/yama/ptrace_scope</code> is set to <code>0</code>.
  *   </li>
  *
- *   <li><b>macOS</b> ??SIP (System Integrity Protection) may interfere with attaching in
+ *   <li><b>macOS</b> -SIP (System Integrity Protection) may interfere with attaching in
  *       restricted environments such as system Java installations or sandboxed processes.
  *   </li>
  * </ul>
@@ -114,10 +115,17 @@ import java.util.zip.ZipOutputStream;
  */
 public class JNIILBootstrap {
 
+    /** How {@code install()} obtains the JVM's {@link Instrumentation}. */
     public enum MODE {
+        /**
+         * Self-attach through the Attach API ({@code jdk.attach} / {@code tools.jar}); needs
+         * {@code -Djdk.attach.allowAttachSelf=true} on Java 9+. See the class documentation.
+         */
         ATTACH_API,
         /**
-         * I recommend use native mode, see at "<a href="https://github.com/SeanMud0319/JvmContext"></a>"
+         * Through the bundled <a href="https://github.com/SeanMud0319/JvmContext">JvmContext</a> native
+         * library (recommended; no start-up flags). Natives are shipped for Windows x86-64 and Linux
+         * x86-64 only.
          */
         NATIVE
     }
@@ -130,12 +138,29 @@ public class JNIILBootstrap {
      */
     private static JarFile bootstrapJarFile;
 
-    // Default install method.
+    /**
+     * Installs JNIIL into the running JVM; see {@link #install(MODE, boolean)}.
+     *
+     * @throws BootstrapException if JNIIL cannot be installed
+     */
     public static void install(MODE mode) {
         install(mode, false);
     }
 
-    // Install without the dynamic-agent warning (Only for Java21+)
+    /**
+     * Installs JNIIL into the running JVM: obtains {@link Instrumentation}, appends the filtered JNIIL
+     * jar to the bootstrap class path, and defines the core classes there.
+     *
+     * <p>Call it first, from a class that does not itself reference JNIIL's core classes (see
+     * {@code JNIILPokaYoke}). Calling it again after a successful install is a no-op; after a failed
+     * install it can be called again.</p>
+     *
+     * @param mode          how to obtain {@link Instrumentation}
+     * @param hiddenWarning suppress the "A Java agent has been loaded dynamically" warning (Java 21+)
+     * @throws BootstrapException if no {@link Instrumentation} can be obtained, the JNIIL jar cannot be
+     *                            located, the bootstrap jar cannot be built, or a core class was already
+     *                            loaded by the wrong classloader
+     */
     public static void install(MODE mode, boolean hiddenWarning) {
         install(mode, hiddenWarning, false);
     }
@@ -252,7 +277,7 @@ public class JNIILBootstrap {
                 // poke-yoke checks, so blaming Unsafe unconditionally (as before) sent users in the
                 // wrong direction.
                 String message = "[JNIIL] install() failed: " + throwable;
-                throw new IllegalStateException(message, throwable);
+                throw new BootstrapException(message, throwable);
             }
             }
         } finally {
@@ -264,7 +289,10 @@ public class JNIILBootstrap {
         }
     }
 
-    // This is for agent
+    /**
+     * Entry point for the generated self-attach agent ({@code agentmain}); not meant to be called by
+     * applications.
+     */
     public static void setInstrumentation(Instrumentation instrumentation) {
         JNIILBootstrap.instrumentation = instrumentation;
     }
@@ -282,13 +310,13 @@ public class JNIILBootstrap {
         try {
             obtained = JvmContext.getInstrumentation();
         } catch (Throwable t) {
-            throw new IllegalStateException("MODE.NATIVE is not available on this platform ("
+            throw new BootstrapException("MODE.NATIVE is not available on this platform ("
                     + System.getProperty("os.name") + " / " + System.getProperty("os.arch") + "). "
                     + "The bundled JvmContext natives cover Windows x86-64 and Linux x86-64 only. "
                     + "Use MODE.ATTACH_API, or build jvm-context with a native library for this platform.", t);
         }
         if (obtained == null) {
-            throw new IllegalStateException("JvmContext returned no Instrumentation for this JVM ("
+            throw new BootstrapException("JvmContext returned no Instrumentation for this JVM ("
                     + System.getProperty("os.name") + " / " + System.getProperty("os.arch") + "). "
                     + "Use MODE.ATTACH_API instead.");
         }
@@ -338,7 +366,7 @@ public class JNIILBootstrap {
         } catch (Throwable ignored) {
         }
 
-        throw new IllegalStateException("VirtualMachine not available");
+        throw new BootstrapException("VirtualMachine not available");
     }
 
     private static void attachSelf() {
@@ -360,10 +388,12 @@ public class JNIILBootstrap {
             }
 
             if (instrumentation == null) {
-                throw new IllegalStateException("agentmain did not provide instrumentation within 10s");
+                throw new BootstrapException("agentmain did not provide instrumentation within 10s");
             }
+        } catch (BootstrapException e) {
+            throw e;
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new BootstrapException("Self-attach through the Attach API failed: " + e, e);
         } finally {
             if (vm != null) {
                 try {

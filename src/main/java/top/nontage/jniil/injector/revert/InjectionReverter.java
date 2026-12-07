@@ -1,6 +1,7 @@
 package top.nontage.jniil.injector.revert;
 
 import top.nontage.jniil.JNIIL;
+import top.nontage.jniil.exception.ClassRedefinitionException;
 import top.nontage.jniil.injector.base.AbstractMethodInjector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 
@@ -40,11 +41,19 @@ public class InjectionReverter {
     /**
      * Reverts a class to the state represented by the provided {@link InjectionRecord}.
      *
+     * <p>The class gets the bytecode it had right <b>before</b> the injection the record describes. That
+     * record and every later one are dropped from the history, so a record can be applied only once and
+     * the injections after it cannot be reapplied from the history.</p>
+     *
      * @param record The historical record of the class to be restored.
-     * @throws UnmodifiableClassException If the JVM cannot retransform the class.
+     * @throws IllegalArgumentException      If the record is {@code null}, its class was unloaded, it has no
+     *                                       bytecode, or it is no longer part of the history (an earlier
+     *                                       revert went past it).
      * @throws UnsupportedOperationException If JNIIL revert storage is not enabled.
+     * @throws ClassRedefinitionException    If the JVM rejects the bytecode; the class, the cache and the
+     *                                       history are left unchanged.
      */
-    public static void revertInjection(InjectionRecord record) throws UnmodifiableClassException {
+    public static void revertInjection(InjectionRecord record) {
         if (record == null) {
             throw new IllegalArgumentException("InjectionRecord cannot be null");
         }
@@ -72,7 +81,7 @@ public class InjectionReverter {
         }
     }
 
-    private static void apply(Class<?> clazz, byte[] bytes) throws UnmodifiableClassException {
+    private static void apply(Class<?> clazz, byte[] bytes) {
 
         // The replay transformer serves the cache, so the reverted bytes go there first; that also keeps
         // the revert in place across later external retransforms. Put the cache back if the JVM refuses.
@@ -81,9 +90,9 @@ public class InjectionReverter {
         InjectionCacheProxy.put(clazz, bytes);
         try {
             inst().retransformClasses(clazz);
-        } catch (UnmodifiableClassException | RuntimeException | Error e) {
+        } catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
             InjectionCacheProxy.restore(clazz, previous);
-            throw e;
+            throw new ClassRedefinitionException(clazz, e);
         }
     }
 }

@@ -1,5 +1,6 @@
 package top.nontage.jniil.builder;
 
+import top.nontage.jniil.exception.InjectionException;
 import javassist.CtMethod;
 import javassist.bytecode.CodeAttribute;
 import javassist.bytecode.LocalVariableAttribute;
@@ -14,6 +15,20 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Builds Javassist source for Standard injection without string concatenation.
+ *
+ * <pre>{@code
+ * String src = ExprBuilder.begin()
+ *         .invoke(hook, MethodParams.range(1, 2))
+ *         .codeBlock(b -> b.buildInvoke())
+ *         .compile();
+ * }</pre>
+ *
+ * <p>The builder only produces text: nothing is checked until Javassist compiles it, and errors there
+ * are reported by the injector. {@link #compile()} declares the builder locals first, then emits the
+ * block, then rewrites the simple names of {@link #imports(Import...) imports} to qualified names.</p>
+ */
 public class ExprBuilder {
 
     private Method method;
@@ -28,16 +43,25 @@ public class ExprBuilder {
     private ExprBuilder() {
     }
 
+    /** @return a new, empty builder */
     public static ExprBuilder begin() {
         return new ExprBuilder();
     }
 
+    /**
+     * Sets the hook call emitted by {@link Block#buildInvoke()} and {@link Block#getInvokeExpr()}.
+     *
+     * @param method a static method visible from the target class
+     * @param params the target parameters passed to it
+     * @return this builder
+     */
     public ExprBuilder invoke(Method method, MethodParams params) {
         this.method = method;
         this.methodParams = params;
         return this;
     }
 
+    /** @return the target parameter {@code $slot} (created on first use) */
     @SuppressWarnings("unchecked")
     public <T> LocalValue<T> param(int slot, Class<T> type) {
         if (!paramLocals.containsKey(slot)) {
@@ -46,6 +70,7 @@ public class ExprBuilder {
         return (LocalValue<T>) paramLocals.get(slot);
     }
 
+    /** @return this builder, with these classes added to the imports */
     public ExprBuilder imports(Import... imports) {
         for (Import imp : imports) {
             this.imports.add(imp.getClassName());
@@ -53,6 +78,11 @@ public class ExprBuilder {
         return this;
     }
 
+    /**
+     * Registers a local variable of the target method so that {@link Block#local(int)} can find it.
+     *
+     * @return the (possibly already registered) variable
+     */
     @SuppressWarnings({"unchecked", "UnusedReturnValue"})
     public <T> LocalValue<T> local(int slot, String name, Class<T> type) {
         existingLocals.computeIfAbsent(slot, k -> new LinkedHashMap<>());
@@ -62,6 +92,7 @@ public class ExprBuilder {
     }
 
 
+    /** @return a new builder local, declared at the start of the compiled source (created on first use) */
     @SuppressWarnings("unchecked")
     public <T> LocalValue<T> addLocal(String name, Class<T> type) {
         if (!builderLocals.containsKey(name)) {
@@ -70,12 +101,19 @@ public class ExprBuilder {
         return (LocalValue<T>) builderLocals.get(name);
     }
 
+    /**
+     * Creates the body. Call {@link #invoke} and {@code extractExistingLocals} before this, the block
+     * captures their state when it is created. Calling it again replaces the previous body.
+     *
+     * @return this builder
+     */
     public ExprBuilder codeBlock(Block.CodeBlockConsumer consumer) {
         this.block = new Block(builderLocals, paramLocals, existingLocals, method, methodParams, this.ctMethod);
         consumer.accept(block);
         return this;
     }
 
+    /** @return the complete source: local declarations, then the block */
     public String compile() {
         StringBuilder sb = new StringBuilder();
 
@@ -109,6 +147,13 @@ public class ExprBuilder {
     }
 
 
+    /**
+     * Registers every local variable (except {@code this}) recorded in the local variable table of each
+     * method named like {@code ctMethod} in {@code classBytes}, by slot. Methods without a table add
+     * nothing.
+     *
+     * @throws InjectionException if {@code classBytes} cannot be parsed
+     */
     public void extractExistingLocals(byte[] classBytes, CtMethod ctMethod) {
         try {
             this.ctMethod = ctMethod;
@@ -117,50 +162,50 @@ public class ExprBuilder {
             reader.accept(classNode, 0);
             for (MethodNode mn : classNode.methods) {
                 if (!mn.name.equals(ctMethod.getName())) continue;
-
-                System.out.println("Extracting existing locals from method: " + mn.name);
-
-                if (mn.localVariables == null) {
-                    System.out.println("No local variable table found in ASM.");
-                    continue;
-                }
+                if (mn.localVariables == null) continue;
 
                 for (LocalVariableNode var : mn.localVariables) {
                     if (var.name.equals("this")) continue;
-
-                    System.out.println("Extracted local variable: slot=" + var.index + ", name=" + var.name);
                     this.local(var.index, var.name, Object.class);
                 }
             }
 
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+        } catch (RuntimeException e) {
+            throw new InjectionException("Failed to read the local variable table of " + ctMethod.getLongName(), e);
         }
     }
 
+    /**
+     * Registers every local variable (except {@code this}) recorded in the local variable table of
+     * {@code ctMethod}, by slot. A method without code or without a table adds nothing.
+     *
+     * @throws InjectionException if the local variable table cannot be read
+     */
     public void extractExistingLocals(CtMethod ctMethod) {
+        this.ctMethod = ctMethod;
         try {
-            this.ctMethod = ctMethod;
             CodeAttribute codeAttr = ctMethod.getMethodInfo().getCodeAttribute();
             if (codeAttr == null) return;
             LocalVariableAttribute attr = (LocalVariableAttribute) codeAttr.getAttribute(LocalVariableAttribute.tag);
-            if (attr != null) {
-                for (int i = 0; i < attr.tableLength(); i++) {
-                    String name = attr.variableName(i);
-                    if (name != null && !name.equals("this")) {
-                        local(i, name, Object.class);
-                    }
+            if (attr == null) return;
+            for (int i = 0; i < attr.tableLength(); i++) {
+                String name = attr.variableName(i);
+                if (name != null && !name.equals("this")) {
+                    local(attr.index(i), name, Object.class);
                 }
             }
-        } catch (Exception ignored) {
+        } catch (RuntimeException e) {
+            throw new InjectionException("Failed to read the local variable table of " + ctMethod.getLongName(), e);
         }
     }
 
 
+    /** @return the builder locals, by name (live view) */
     public Map<String, LocalValue<?>> getBuilderLocals() {
         return builderLocals;
     }
 
+    /** Fills a {@link Block}. */
     @FunctionalInterface
     public interface CodeBlockConsumer {
         void accept(Block block);

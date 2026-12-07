@@ -24,12 +24,20 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
 public @interface InvokeRedirect {
+    /** @return the invocation instruction of the call to replace */
     Opcode value();
 
+    /**
+     * @return the called method: {@code name}, {@code name(desc)}, {@code owner.name},
+     * {@code owner.name(desc)} or {@code owner} (owner in binary form, for example
+     * {@code java.io.PrintStream.println(Ljava/lang/String;)V})
+     */
     String target();
 
+    /** @return which matching call to replace, counted from 1 */
     int ordinal() default 1;
 
+    /** The invocation instructions a redirect can target. */
     enum Opcode {
         INVOKEVIRTUAL(Opcodes.INVOKEVIRTUAL),
         INVOKESTATIC(Opcodes.INVOKESTATIC),
@@ -42,6 +50,7 @@ public @interface InvokeRedirect {
             this.value = value;
         }
 
+        /** @return the ASM opcode constant */
         public int getValue() {
             return value;
         }

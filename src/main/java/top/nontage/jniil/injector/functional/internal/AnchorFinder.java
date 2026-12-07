@@ -1,5 +1,7 @@
 package top.nontage.jniil.injector.functional.internal;
 
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.FieldInsnNode;
@@ -45,7 +47,7 @@ public final class AnchorFinder {
         boolean debug = at.debug();
 
         if (targetOpcode == At.UNSET_OPCODE || targetOpcode <= 0) {
-            throw new IllegalArgumentException(String.format(
+            throw new InjectionConfigException(String.format(
                     "Illegal @At configuration in method %s: Opcode %d is invalid! " +
                             "You must specify a valid opcode to locate an anchor.",
                     method.name, targetOpcode
@@ -82,7 +84,7 @@ public final class AnchorFinder {
         }
 
         if (candidates.isEmpty()) {
-            throw new RuntimeException(String.format(
+            throw new InjectionTargetNotFoundException(String.format(
                     "Injection error: No occurrences of opcode %s(%d) '%s' found in method %s.",
                     targetOpcodeName, targetOpcode, targetId, method.name
             ));
@@ -91,10 +93,10 @@ public final class AnchorFinder {
         try {
             return candidates.get(targetOrdinal - 1);
         } catch (IndexOutOfBoundsException e) {
-            throw new IndexOutOfBoundsException(String.format(
+            throw new InjectionTargetNotFoundException(String.format(
                     "Injection error: @At(opcode=%s, ordinal=%d) failed in method %s. Only %d occurrence(s) found.",
                     targetOpcodeName, targetOrdinal, method.name, candidates.size()
-            ));
+            ), e);
         }
     }
 
@@ -114,7 +116,7 @@ public final class AnchorFinder {
         }
 
         if (target == null) {
-            throw new RuntimeException(String.format(
+            throw new InjectionTargetNotFoundException(String.format(
                     "Injection error: Line %d not found in method %s.",
                     targetLine, method.name
             ));

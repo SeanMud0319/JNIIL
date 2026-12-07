@@ -1,5 +1,7 @@
 package top.nontage.jniil.agent;
 
+import top.nontage.jniil.exception.BootstrapException;
+
 import java.io.File;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -68,7 +70,7 @@ public class LibraryJarFinder {
             }
         }
 
-        throw new IllegalStateException(
+        throw new BootstrapException(
                 "Cannot find JNIIL JAR. Run 'mvn install' or './gradlew publishToMavenLocal' first.\n" +
                         "Searched:\n" +
                         "  - " + mavenJar.getAbsolutePath() + "\n" +
@@ -89,7 +91,7 @@ public class LibraryJarFinder {
         String path = url.getPath();
         int exclamation = path.indexOf("!");
         if (exclamation == -1) {
-            throw new IllegalStateException(
+            throw new BootstrapException(
                     "Invalid jar URL: " + url
             );
         }
@@ -99,7 +101,7 @@ public class LibraryJarFinder {
         }
         File file = new File(jarPath);
         if (!file.exists()) {
-            throw new IllegalStateException(
+            throw new BootstrapException(
                     "Jar file does not exist: " + file.getAbsolutePath()
             );
         }
@@ -110,19 +112,19 @@ public class LibraryJarFinder {
         Class<?> clazz = JNIILBootstrap.class;
         ProtectionDomain domain = clazz.getProtectionDomain();
         if (domain == null) {
-            throw new IllegalStateException(
+            throw new BootstrapException(
                     "ProtectionDomain is null (class loaded by Bootstrap?)"
             );
         }
         CodeSource source = domain.getCodeSource();
         if (source == null) {
-            throw new IllegalStateException(
+            throw new BootstrapException(
                     "CodeSource is null for " + clazz.getName()
             );
         }
         URL url = source.getLocation();
         if (url == null) {
-            throw new IllegalStateException(
+            throw new BootstrapException(
                     "URL is null from CodeSource"
             );
         }

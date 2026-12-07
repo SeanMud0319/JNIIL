@@ -1,6 +1,11 @@
 package top.nontage.jniil.builder;
 
+/**
+ * A Javassist source expression. The combinators build parenthesised binary expressions; they only
+ * produce text, nothing is type-checked until Javassist compiles the result.
+ */
 public interface Expr {
+    /** @return the expression as Javassist source */
     String compile();
 
     default Expr add(Expr other) {
@@ -107,6 +112,12 @@ public interface Expr {
         return () -> this.compile() + ".equals(" + Expr.of(other).compile() + ")";
     }
 
+    /**
+     * Wraps a value as an expression: an {@code Expr} is returned as is, a {@link Number} as its
+     * {@code toString()}, and a {@link String} as an escaped string literal.
+     *
+     * @throws IllegalArgumentException for any other type (including {@code null})
+     */
     static Expr of(Object value) {
         if (value instanceof Expr)
             return (Expr) value;

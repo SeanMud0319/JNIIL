@@ -8,6 +8,11 @@ import org.objectweb.asm.Type;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 
+/**
+ * Selects the monitored method and wraps it with an {@link InvocationMethodAdapter}.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class InvocationClassVisitor extends ClassVisitor {
     private final String targetName;
     private final String targetDesc;

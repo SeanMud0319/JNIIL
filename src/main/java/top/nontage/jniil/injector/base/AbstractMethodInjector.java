@@ -1,5 +1,9 @@
 package top.nontage.jniil.injector.base;
 
+import top.nontage.jniil.exception.BytecodeVerifyException;
+import top.nontage.jniil.exception.ClassRedefinitionException;
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
+import top.nontage.jniil.exception.InjectionConfigException;
 import javassist.*;
 import javassist.expr.ExprEditor;
 import javassist.expr.MethodCall;
@@ -22,12 +26,33 @@ import top.nontage.jniil.wrapper.ClassLoaderWrapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Base class of the method injectors, and the place where every injector changes a class.
+ *
+ * <h2>How a change is made</h2>
+ * <ol>
+ *   <li>The class's per-class lock ({@link InjectionCacheProxy#lockFor(Class)}) is taken, so concurrent
+ *       changes to one class (from any injector, {@code InvocationMonitor}, a revert, or another copy of
+ *       JNIIL) are serialized.</li>
+ *   <li>The base bytecode is read from the shared cache ({@link InjectionCacheProxy}), or from the JVM if
+ *       JNIIL has not changed the class yet, and the hook is woven in.</li>
+ *   <li>{@link #apply(Class, byte[], byte[])} publishes the result to the cache and retransforms the
+ *       class; JNIIL's replay transformer hands the cached bytes to the JVM. If the JVM refuses, the cache
+ *       is put back and nothing changed.</li>
+ *   <li>Only then is the previous bytecode added to the revert history (if enabled).</li>
+ * </ol>
+ *
+ * <h2>Exceptions</h2>
+ * <p>See {@link #inject(Object)} and the {@code top.nontage.jniil.exception} package. Exceptions thrown by
+ * the hook's own code (for example {@code getInjectSourceCode}) propagate unchanged.</p>
+ */
 public abstract class AbstractMethodInjector {
 
     /**
@@ -41,6 +66,7 @@ public abstract class AbstractMethodInjector {
     protected static Instrumentation inst() {
         return JNIIL.getInstrumentation();
     }
+    /** Binary names of the classes this injector type changed at least once (informational). */
     protected static final Set<String> injectedClasses = ConcurrentHashMap.newKeySet();
 
 
@@ -49,7 +75,15 @@ public abstract class AbstractMethodInjector {
      */
     private static final Map<String, JarFileClassPath> jarClassPaths = new ConcurrentHashMap<>();
 
-    public abstract void inject(Object... injectable) throws Exception;
+    /**
+     * Applies every given hook, in order.
+     *
+     * @param injectable hook instances of the type this injector handles
+     * @throws InjectionException           if a hook cannot be applied (see its subclasses for the
+     *                                      reason); the hooks applied before it stay applied
+     * @throws IllegalArgumentException     if an argument is {@code null} or of the wrong hook type
+     */
+    public abstract void inject(Object... injectable);
 
     /**
      * A {@link ClassNode} plus the bytecode it was parsed from.
@@ -80,7 +114,7 @@ public abstract class AbstractMethodInjector {
      * @param typeName    binary name of the target class
      * @param targetClass the loaded target class (cache key)
      */
-    protected static CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
+    protected static CachedClass getCachedClass(String typeName, Class<?> targetClass) {
         byte[] baseBytecode = InjectionCacheProxy.get(targetClass);
         if (baseBytecode == null) {
             baseBytecode = InjectionUtil.getOriginalClassBytes(typeName);
@@ -91,6 +125,10 @@ public abstract class AbstractMethodInjector {
         return new CachedClass(cn, baseBytecode, cr);
     }
 
+    /**
+     * Where a hook goes, collected from {@code @InjectMethodInfo} or the {@code Injectable} methods (see
+     * {@link #extractTargetInfo}).
+     */
     public static class TargetInfo {
         public String typeName;
         public String methodName;
@@ -117,15 +155,73 @@ public abstract class AbstractMethodInjector {
      * core classes are already loaded in the correct classloader.
      * <p>
      * tl;dr: Object avoids ClassLoader conflicts in multi-loader environments.
+     *
+     * @param injectableInstance an {@link Injectable} hook
+     * @throws InjectionConfigException          if the hook is declared incorrectly
+     * @throws InjectionTargetNotFoundException  if the target class, method or anchor does not exist
+     * @throws BytecodeVerifyException           if the pre-flight verifier rejects the result
+     * @throws ClassRedefinitionException        if the JVM rejects the result
+     * @throws InjectionException                for any other failure while building the new bytecode
+     * @throws IllegalArgumentException          if {@code injectableInstance} is {@code null} or not an
+     *                                           {@link Injectable}
      */
+    public void inject(Object injectableInstance) {
+        try {
+            injectStandard(injectableInstance);
+        } catch (RuntimeException | Error e) {
+            // JNIILExceptions, and exceptions thrown by the hook's own code, propagate unchanged.
+            throw e;
+        } catch (Exception e) {
+            throw translate("Standard injection of " + injectableInstance.getClass().getName(), e);
+        }
+    }
+
+    /**
+     * Writes {@code cn} through {@code cw}. ASM reports invalid instructions or stack states (usually
+     * produced by a hook's instructions) as arbitrary runtime exceptions; they are reported as
+     * {@link BytecodeVerifyException} so the caller can tell them apart from other failures.
+     *
+     * @throws BytecodeVerifyException if ASM cannot assemble the class
+     */
+    protected static byte[] assemble(ClassNode cn, ClassWriter cw, String typeName) {
+        try {
+            cn.accept(cw);
+            return cw.toByteArray();
+        } catch (RuntimeException e) {
+            throw new BytecodeVerifyException("ASM could not assemble the new bytecode of " + typeName
+                    + " (invalid instructions or stack frames): " + e, e);
+        }
+    }
+
+    /**
+     * Maps a checked exception from Javassist, ASM, reflection or I/O to the {@link InjectionException}
+     * subclass that says what went wrong.
+     *
+     * @param action what was being done, e.g. {@code "Standard injection of com.example.Hook"}
+     * @param e      the checked exception
+     * @return the exception to throw
+     */
+    protected static InjectionException translate(String action, Exception e) {
+        if (e instanceof ClassNotFoundException || e instanceof NotFoundException
+                || e instanceof NoSuchMethodException || e instanceof NoSuchFieldException) {
+            return new InjectionTargetNotFoundException(action + " failed: " + e.getMessage(), e);
+        }
+        if (e instanceof CannotCompileException) {
+            return new InjectionConfigException(action + " failed: the hook's source code does not compile: "
+                    + e.getMessage(), e);
+        }
+        return new InjectionException(action + " failed: " + e, e);
+    }
+
     @SuppressWarnings("ResultOfMethodCallIgnored")
-    public void inject(Object injectableInstance) throws Exception {
+    private void injectStandard(Object injectableInstance) throws Exception {
         if (injectableInstance == null) {
-            throw new InjectionException("Injectable cannot be null");
+            throw new IllegalArgumentException("Injectable cannot be null");
         }
 
         if (!(injectableInstance instanceof Injectable)) {
-            throw new InjectionException("Class: " + injectableInstance.getClass().getName() + " needs to implement Injectable");
+            throw new IllegalArgumentException("Class " + injectableInstance.getClass().getName()
+                    + " must implement Injectable to be used with this injector");
         }
 
         Injectable injectable = (Injectable) injectableInstance;
@@ -134,7 +230,7 @@ public abstract class AbstractMethodInjector {
         if (method == null) return;
 
         if (method.getReturnType() != String.class) {
-            throw new InjectionException(String.format(
+            throw new InjectionConfigException(String.format(
                     "Injection method '%s' must return String, but returns %s",
                     method.getName(), method.getReturnType().getName()
             ));
@@ -142,7 +238,7 @@ public abstract class AbstractMethodInjector {
 
         Class<?>[] paramTypes = method.getParameterTypes();
         if (paramTypes.length > 1) {
-            throw new InjectionException(String.format(
+            throw new InjectionConfigException(String.format(
                     "Injection method '%s' must have at most 1 parameter, but has %d",
                     method.getName(), paramTypes.length
             ));
@@ -157,16 +253,17 @@ public abstract class AbstractMethodInjector {
                         method.isAnnotationPresent(ReplaceCall.class);
 
         if (!hasInjectAnnotation) {
-            throw new InjectionException("Method " + clazz.getName() + "." + method.getName() + " lacks injection annotations");
+            throw new InjectionConfigException("Method " + clazz.getName() + "." + method.getName()
+                    + " has no injection point annotation (@Before, @After, @At, @Overwrite or @ReplaceCall)");
         }
 
         TargetInfo info = extractTargetInfo(injectable, method);
 
         if (info.typeName == null || info.typeName.isEmpty()) {
-            throw new InjectionException("Target class name cannot be null or empty");
+            throw new InjectionConfigException("Hook " + clazz.getName() + " declares no target class");
         }
         if (info.methodName == null || info.methodName.isEmpty()) {
-            throw new InjectionException("Target method name cannot be null or empty");
+            throw new InjectionConfigException("Hook " + clazz.getName() + " declares no target method");
         }
 
         ClassPool pool = prepareClassPool();
@@ -207,7 +304,8 @@ public abstract class AbstractMethodInjector {
             // false: resolving a target must not run its static initializer before we instrument it.
             targetClass = Class.forName(info.typeName, false, loader);
         } catch (ClassNotFoundException e) {
-            throw new InjectionException("Target class not found: " + info.typeName, e);
+            throw new InjectionTargetNotFoundException("Target class " + info.typeName
+                    + " is not visible from classloader " + loader, e);
         }
 
         // Hold the class lock from reading the base bytecode until the new bytecode is applied, so a
@@ -224,9 +322,10 @@ public abstract class AbstractMethodInjector {
                     lastBytecode = InjectionUtil.getClassBytes(targetClass);
                 }
             } catch (NotFoundException e) {
-                throw new InjectionException("Cannot find class " + info.typeName + " in ClassPool", e);
+                throw new InjectionTargetNotFoundException("Javassist cannot find the bytecode of " + info.typeName
+                    + " on the hook's class path (see defaultLoader / appendClassLoader)", e);
             } catch (Exception e) {
-                throw new InjectionException("Failed to load CtClass for " + info.typeName, e);
+                throw new InjectionException("Cannot read the bytecode of " + info.typeName + ": " + e, e);
             }
 
             if (ctClass.isFrozen()) ctClass.defrost();
@@ -247,7 +346,7 @@ public abstract class AbstractMethodInjector {
             try {
                 ctMethod = getCtMethod(ctClass, info);
             } catch (NotFoundException e) {
-                throw new InjectionException("Method not found: " + info.methodName + " in class " + info.typeName, e);
+                throw new InjectionTargetNotFoundException("Method " + info.methodName + " not found in " + info.typeName, e);
             }
 
             String src = injectable.getInjectSourceCode(ctMethod);
@@ -257,7 +356,9 @@ public abstract class AbstractMethodInjector {
             try {
                 insertCode(ctMethod, method, src);
             } catch (CannotCompileException e) {
-                throw new InjectionException("Failed to compile injection code for " + info.methodName + ": " + e.getMessage(), e);
+                throw new InjectionConfigException("The source code returned by " + clazz.getName()
+                    + ".getInjectSourceCode does not compile in " + info.typeName + "#" + info.methodName
+                    + ": " + e.getMessage(), e);
             }
 
             ctClass = modifyCtClassBeforeRedefinition(ctClass, injectable);
@@ -277,11 +378,7 @@ public abstract class AbstractMethodInjector {
                 BytecodeVerifier.verify(info.typeName, originalBytecode, bytecode);
             }
 
-            try {
-                apply(targetClass, bytecode, lastBytecode);
-            } catch (UnmodifiableClassException e) {
-                throw new InjectionException("Cannot retransform class " + info.typeName + " (may be locked by JVM)", e);
-            }
+            apply(targetClass, bytecode, lastBytecode);
 
             injectedClasses.add(info.typeName);
 
@@ -291,10 +388,19 @@ public abstract class AbstractMethodInjector {
         }
     }
 
+    /**
+     * @return the Javassist pool used to compile a Standard hook; {@code StandardMethodInjector} uses a
+     * fresh pool without parent per injection
+     */
     protected ClassPool prepareClassPool() {
         return ClassPool.getDefault();
     }
 
+    /**
+     * @return the loader of the target class, or the context loader of {@code targetTypeThreadName}
+     * @throws ClassNotFoundException           if the target class is not loaded
+     * @throws InjectionTargetNotFoundException if no thread has the configured name
+     */
     protected ClassLoaderWrapper getTargetLoader(TargetInfo info) throws ClassNotFoundException {
         if (info.targetTypeThreadName == null || info.targetTypeThreadName.isEmpty()) {
             return ClassLoaderWrapper.of(InjectionUtil.findClassAcrossClassLoaders(info.typeName).getClassLoader());
@@ -302,20 +408,30 @@ public abstract class AbstractMethodInjector {
         return ClassLoaderWrapper.of(InjectionUtil.findClassLoaderByThread(info.targetTypeThreadName));
     }
 
+    /** Extension point: last chance to change the Javassist class before its bytecode is produced. */
     protected CtClass modifyCtClassBeforeRedefinition(CtClass ctClass, Injectable injectable) {
         return ctClass;
     }
 
+    /** Extension point: change the Javassist class before the hook's source is inserted. */
     protected CtClass modifyCtClassBeforeInsertCode(CtClass ctClass, Injectable injectable) {
         return ctClass;
     }
 
+    /** Extension point: called after a Standard injection was applied. */
     protected void onInjected(CtClass ctClass, Injectable injectable) {
     }
 
+    /** Extension point: receives the Javassist class after a Standard injection was applied. */
     protected void getModifiedCtClass(CtClass ctClass) {
     }
 
+    /**
+     * Finds the target method, declared or inherited.
+     *
+     * @throws NotFoundException                if the method does not exist
+     * @throws InjectionTargetNotFoundException if a parameter type is not on the hook's class path
+     */
     protected CtMethod getCtMethod(CtClass ctClass, TargetInfo info) throws NotFoundException {
         if (info.methodParams.length == 0) {
             return findCtMethod(ctClass, info.methodName, new CtClass[0]);
@@ -326,7 +442,8 @@ public abstract class AbstractMethodInjector {
                     try {
                         return ctClass.getClassPool().get(type);
                     } catch (NotFoundException e) {
-                        throw new InjectionException("Parameter type not found: " + type + " for method " + info.methodName, e);
+                        throw new InjectionTargetNotFoundException("Parameter type " + type + " of method "
+                                + info.methodName + " is not on the hook's class path", e);
                     }
                 })
                 .toArray(CtClass[]::new);
@@ -359,12 +476,20 @@ public abstract class AbstractMethodInjector {
             }
         }
 
-        throw new InjectionException("Method not found: " + name + " with parameters "
+        throw new InjectionTargetNotFoundException("Method not found: " + name + " with parameters "
                 + expected + " in " + ctClass.getName()
                 + ". Inherited non-public methods are not visible; use the declaring class as the target instead.");
     }
 
-    protected void insertCode(CtMethod ctMethod, Method method, String src) throws Exception {
+    /**
+     * Inserts the compiled hook source at the point chosen by the hook method's annotation
+     * ({@code @Before} wins over {@code @After}, then {@code @At}, {@code @Overwrite}, {@code @ReplaceCall}).
+     *
+     * @throws CannotCompileException  if Javassist cannot compile {@code src} at that point
+     * @throws IOException             if the class bytes cannot be produced for an {@code @At(opcode)} lookup
+     * @throws InjectionConfigException if the annotations are missing or contradictory
+     */
+    protected void insertCode(CtMethod ctMethod, Method method, String src) throws CannotCompileException, IOException {
         After after = method.getAnnotation(After.class);
         Before before = method.getAnnotation(Before.class);
         At at = method.getAnnotation(At.class);
@@ -384,13 +509,13 @@ public abstract class AbstractMethodInjector {
 
         if (at != null) {
             if (at.override()) {
-                throw new UnsupportedOperationException("Override attribute is not available in StandardMethodInjector.");
+                throw new InjectionConfigException("@At(override = true) is only supported by InstructionInjector, not by StandardMethodInjector");
             }
 
             boolean hasLine = at.line() >= 0;
             boolean hasOpcode = at.opcode() != At.UNSET_OPCODE;
             if (hasLine && hasOpcode) {
-                throw new InjectionException(String.format(
+                throw new InjectionConfigException(String.format(
                         "@At on %s%s declares both line (%d) and opcode (%d). Pick exactly one injection point.",
                         ctMethod.getDeclaringClass().getName(), "#" + ctMethod.getName(),
                         at.line(), at.opcode()));
@@ -417,7 +542,7 @@ public abstract class AbstractMethodInjector {
         if (replaceCall != null && !replaceCall.value().isEmpty()) {
             String[] parts = replaceCall.value().split("#");
             if (parts.length != 2) {
-                throw new InjectionException("Invalid ReplaceCall format, expected 'ClassName#methodName', got: " + replaceCall.value());
+                throw new InjectionConfigException("Invalid @ReplaceCall value, expected 'ClassName#methodName', got: " + replaceCall.value());
             }
             String replaceCallClass = parts[0];
             String replaceCallMethod = parts[1];
@@ -435,8 +560,9 @@ public abstract class AbstractMethodInjector {
                         if (shouldReplace) {
                             try {
                                 m.replace(finalSrc);
-                            } catch (Exception e) {
-                                throw new RuntimeException(e);
+                            } catch (CannotCompileException e) {
+                                throw new InjectionConfigException("The replacement source for call #" + current
+                                        + " of " + replaceCall.value() + " does not compile: " + e.getMessage(), e);
                             }
                         }
                         current++;
@@ -445,14 +571,15 @@ public abstract class AbstractMethodInjector {
             });
             return;
         }
-        throw new InjectionException("No valid injection point specified");
+        throw new InjectionConfigException("No injection point annotation on the hook method " + method.getName()
+                + " (@Before, @After, @At, @Overwrite or @ReplaceCall)");
     }
 
-    private void injectByGenericOpcode(CtMethod ctMethod, At at, String src) throws Exception {
+    private void injectByGenericOpcode(CtMethod ctMethod, At at, String src) throws CannotCompileException, IOException {
         boolean debug = at.debug();
         int targetOpcode = at.opcode();
         if (targetOpcode == At.UNSET_OPCODE || targetOpcode <= 0) {
-            throw new InjectionException(String.format(
+            throw new InjectionConfigException(String.format(
                     "Illegal @At configuration in method %s: Opcode %d is invalid",
                     ctMethod.getName(), targetOpcode
             ));
@@ -602,7 +729,7 @@ public abstract class AbstractMethodInjector {
         }, ClassReader.SKIP_FRAMES);
 
         if (foundLineNumber[0] < 0) {
-            throw new InjectionException(String.format(
+            throw new InjectionTargetNotFoundException(String.format(
                     "Cannot find anchor: @At(opcode=%s(%d), identifier='%s', ordinal=%d) in method %s",
                     targetOpcodeName, targetOpcode, targetIdentifier, targetOrdinal, ctMethod.getName()
             ));
@@ -620,14 +747,22 @@ public abstract class AbstractMethodInjector {
      * to the previous state, otherwise the rejected bytes would become the base of every later
      * injection and be replayed on every later retransform. The revert history only records
      * injections that actually took effect.</p>
+     *
+     * @param clazz        the loaded class to change
+     * @param newBytecode  its complete new class file
+     * @param lastBytecode the class file it had before this change (recorded for reverts)
+     * @throws ClassRedefinitionException if the JVM rejects the new bytecode; nothing is changed then
      */
-    protected void apply(Class<?> clazz, byte[] newBytecode, byte[] lastBytecode) throws UnmodifiableClassException {
+    protected void apply(Class<?> clazz, byte[] newBytecode, byte[] lastBytecode) {
         InjectionCacheProxy.ensureReplayTransformer(inst());
         byte[] previous = InjectionCacheProxy.get(clazz);
         InjectionCacheProxy.put(clazz, newBytecode);
         try {
             inst().retransformClasses(clazz);
-        } catch (UnmodifiableClassException | RuntimeException | Error e) {
+        } catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
+            InjectionCacheProxy.restore(clazz, previous);
+            throw new ClassRedefinitionException(clazz, e);
+        } catch (Error e) {
             InjectionCacheProxy.restore(clazz, previous);
             throw e;
         }
@@ -676,6 +811,10 @@ public abstract class AbstractMethodInjector {
         }
     }
 
+    /**
+     * Reads the target of a hook method: from its {@code @InjectMethodInfo} when present, otherwise from
+     * the {@code Injectable} methods of the hook instance.
+     */
     protected TargetInfo extractTargetInfo(Injectable injectable, Method method) {
         TargetInfo info = new TargetInfo();
         boolean hasMethodInfo = method.isAnnotationPresent(InjectMethodInfo.class);
@@ -706,6 +845,7 @@ public abstract class AbstractMethodInjector {
         return info;
     }
 
+    /** @return the binary names of {@code classes}, or {@code fallback} when no classes are given */
     protected String[] classArrayToName(Class<?>[] classes, String[] fallback) {
         if (classes != null && classes.length != 0) {
             return Arrays.stream(classes)
@@ -725,7 +865,9 @@ public abstract class AbstractMethodInjector {
 
     /**
      * @return a snapshot of the revert history of every class. The history lives next to the shared
-     * bytecode cache, so it includes changes made by other copies of JNIIL in the same JVM.
+     * bytecode cache, so it includes changes made by other copies of JNIIL in the same JVM. Classes that
+     * were garbage collected are not included.
+     * @throws UnsupportedOperationException if revert storage is disabled
      */
     public static Map<Class<?>, List<InjectionRecord>> getInjectionRecords() {
         requireRevertStorage();
@@ -737,7 +879,9 @@ public abstract class AbstractMethodInjector {
     }
 
     /**
-     * @return a snapshot of one class's revert history, oldest first
+     * @return a snapshot of one class's revert history, oldest first (record {@code #1} is the class as it
+     * was before JNIIL's first recorded change)
+     * @throws UnsupportedOperationException if revert storage is disabled
      */
     public static List<InjectionRecord> getInjectionRecords(Class<?> clazz) {
         requireRevertStorage();
@@ -759,7 +903,8 @@ public abstract class AbstractMethodInjector {
      * on no longer exist, so keeping their records would let a later revert re-apply them, and new
      * injections would get wrong sequence numbers.</p>
      *
-     * @throws IllegalArgumentException if the record is not (or no longer) part of the history
+     * @throws IllegalArgumentException      if the record is not (or no longer) part of the history
+     * @throws UnsupportedOperationException if revert storage is disabled
      */
     public static void trimInjectionHistory(InjectionRecord record) {
         requireRevertStorage();

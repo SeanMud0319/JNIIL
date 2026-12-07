@@ -17,6 +17,7 @@ public final class InvocationControl {
     private Object overrideReturnValue = null;
     private boolean returnValueSet = false;
 
+    /** @return whether a listener cancelled the invocation */
     public boolean isCancelled() {
         return cancelled;
     }
@@ -37,10 +38,12 @@ public final class InvocationControl {
         cancel();
     }
 
+    /** @return the value set with {@link #setReturnValue(Object)}, or {@code null} */
     public Object getOverrideReturnValue() {
         return overrideReturnValue;
     }
 
+    /** @return whether {@link #setReturnValue(Object)} was called */
     public boolean isReturnValueSet() {
         return returnValueSet;
     }

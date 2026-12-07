@@ -8,11 +8,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import top.nontage.jniil.agent.JNIILBootstrap;
 import top.nontage.jniil.monitor.CallerDetail;
+import top.nontage.jniil.monitor.ClassMatcher;
 import top.nontage.jniil.monitor.InvocationControl;
 import top.nontage.jniil.monitor.InvocationListener;
 import top.nontage.jniil.monitor.InvocationMonitor;
 import top.nontage.jniil.test.target.MonitorTarget;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -21,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -234,5 +237,47 @@ public class MonitorTest {
         InvocationMonitor.unregister(method, listener);
         target.getName();
         assertEquals(1, callCount.get(), "an unregistered listener must not be called again");
+    }
+
+    @Test
+    @DisplayName("Test 8: Constructor filters select constructors on their own")
+    void testConstructorFilters() throws Exception {
+        Constructor<?> noArg = MatcherSample.class.getDeclaredConstructor();
+        Constructor<?> withInt = MatcherSample.class.getDeclaredConstructor(int.class);
+        Constructor<?> withString = MatcherSample.class.getDeclaredConstructor(String.class);
+
+        ClassMatcher none = new ClassMatcher("x");
+        assertFalse(none.matchesConstructor(noArg), "constructors are not selected by default");
+
+        ClassMatcher byTypes = new ClassMatcher("x").constructorParameterTypes(int.class);
+        assertTrue(byTypes.matchesConstructor(withInt), "constructorParameterTypes must select the matching constructor");
+        assertFalse(byTypes.matchesConstructor(noArg));
+        assertFalse(byTypes.matchesConstructor(withString));
+
+        ClassMatcher byCount = new ClassMatcher("x").constructorParameterCount(0);
+        assertTrue(byCount.matchesConstructor(noArg), "constructorParameterCount must select the matching constructor");
+        assertFalse(byCount.matchesConstructor(withInt));
+
+        ClassMatcher byContains = new ClassMatcher("x").constructorContainsParameterType(String.class);
+        assertTrue(byContains.matchesConstructor(withString));
+        assertFalse(byContains.matchesConstructor(withInt));
+
+        ClassMatcher allButInt = new ClassMatcher("x").allConstructors().skipConstructorParameterTypes(int.class);
+        assertTrue(allButInt.matchesConstructor(noArg));
+        assertFalse(allButInt.matchesConstructor(withInt));
+
+        ClassMatcher skipped = new ClassMatcher("x").constructorParameterCount(0).skipConstructors();
+        assertFalse(skipped.matchesConstructor(noArg), "skipConstructors deselects every constructor");
+    }
+
+    static class MatcherSample {
+        MatcherSample() {
+        }
+
+        MatcherSample(int value) {
+        }
+
+        MatcherSample(String value) {
+        }
     }
 }

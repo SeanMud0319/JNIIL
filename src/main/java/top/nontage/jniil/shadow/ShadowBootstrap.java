@@ -13,6 +13,11 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.util.function.Supplier;
 
+/**
+ * {@code invokedynamic} bootstrap for rewritten {@code @Shadow} field and method accesses.
+ *
+ * @deprecated part of the deprecated Shadow feature; see {@link top.nontage.jniil.shadow.transformer.ShadowTransformer}.
+ */
 @Deprecated
 public class ShadowBootstrap {
 

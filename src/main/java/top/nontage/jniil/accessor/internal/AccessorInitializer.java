@@ -7,6 +7,7 @@ import org.objectweb.asm.tree.*;
 import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.annotations.At;
 import top.nontage.jniil.annotations.InjectMethodInfo;
+import top.nontage.jniil.exception.AccessorException;
 import top.nontage.jniil.injector.insn.InsnContext;
 import top.nontage.jniil.injector.insn.InstructionInjector;
 import top.nontage.jniil.interfaces.InsnInjectable;
@@ -58,6 +59,9 @@ public class AccessorInitializer {
      * <p>Guarded so that two threads cannot define the same registry class (which would fail with a
      * {@code LinkageError}) and so a failed attempt is reported consistently instead of leaving a
      * half-initialized state behind.</p>
+     *
+     * @throws AccessorException if the registry cannot be defined or the hooks cannot be installed (also on
+     *                           every later call: a failed initialization is not retried)
      */
     public static void init() {
         if (initialize) return;
@@ -65,7 +69,7 @@ public class AccessorInitializer {
         synchronized (AccessorInitializer.class) {
             if (initialize) return;
             if (initFailure != null) {
-                throw new IllegalStateException("Accessor initialization already failed", initFailure);
+                throw new AccessorException("Accessor initialization failed earlier in this JVM", initFailure);
             }
 
             try {
@@ -78,7 +82,7 @@ public class AccessorInitializer {
                 initialize = true;
             } catch (Throwable t) {
                 initFailure = t;
-                throw new IllegalStateException("Failed to initialize AccessorRegistry", t);
+                throw new AccessorException("Failed to initialize the accessor registry", t);
             }
         }
     }

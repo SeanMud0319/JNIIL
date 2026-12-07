@@ -3,9 +3,15 @@ package top.nontage.jniil.injector.functional.internal;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
 
 import java.util.*;
 
+/**
+ * Checks that the locals a hook captures are in scope at the injection point.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class LocalVariableValidator {
 
     private final MethodNode method;
@@ -120,7 +126,7 @@ public class LocalVariableValidator {
         return -1;
     }
 
-    private IllegalStateException buildException(List<String> missing, List<String> notInScope,
+    private InjectionTargetNotFoundException buildException(List<String> missing, List<String> notInScope,
                                                  int injectionLine, boolean shiftAfter) {
         StringBuilder sb = new StringBuilder();
         sb.append("Target method: ").append(method.name).append(method.desc).append("\n");
@@ -169,6 +175,6 @@ public class LocalVariableValidator {
             }
         }
 
-        return new IllegalStateException(sb.toString());
+        return new InjectionTargetNotFoundException(sb.toString());
     }
 }

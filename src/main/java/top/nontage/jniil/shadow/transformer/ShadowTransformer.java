@@ -1,5 +1,8 @@
 package top.nontage.jniil.shadow.transformer;
 
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
+import top.nontage.jniil.exception.InjectionConfigException;
+import top.nontage.jniil.exception.ClassRedefinitionException;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.tree.ClassNode;
@@ -13,13 +16,17 @@ import top.nontage.jniil.shadow.internal.scan.ShadowMetadataCollector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 import top.nontage.jniil.utils.InjectionUtil;
 
-import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Rewrites shadow classes so their {@code @Shadow} members access the bound target instances.
+ *
+ * @deprecated superseded by the accessor API ({@code AccessorFactory}); kept for existing users.
+ */
 @Deprecated
 public class ShadowTransformer {
     /**
@@ -36,7 +43,15 @@ public class ShadowTransformer {
     private static final ShadowContext context = ShadowContextHolder.INSTANCE;
     private static final Set<Class<?>> transformedClasses = ConcurrentHashMap.newKeySet();
 
-    public static void apply(MultiBinding... bindings) throws Exception {
+    /**
+     * Binds the suppliers and rewrites every shadow class that has not been rewritten yet.
+     *
+     * @throws InjectionConfigException         if a shadow class is annotated incorrectly
+     * @throws InjectionTargetNotFoundException if a shadowed class, field or method does not exist
+     * @throws ClassRedefinitionException       if the JVM rejects a rewritten shadow class (it keeps its
+     *                                          previous bytecode)
+     */
+    public static void apply(MultiBinding... bindings) {
         Set<Class<?>> classesToTransform = new HashSet<>();
 
         for (MultiBinding binding : bindings) {
@@ -56,52 +71,57 @@ public class ShadowTransformer {
         ShadowMethodRewriter methodRewriter = new ShadowMethodRewriter(context);
 
         for (Class<?> clazz : classesToTransform) {
-            byte[] bytes;
-            if (InjectionCacheProxy.contains(clazz)) {
-                bytes = InjectionCacheProxy.get(clazz);
-            } else {
-                bytes = InjectionUtil.getOriginalClassBytes(clazz);
+            // Same lock and publish-then-retransform protocol as the injectors, so a shadow rewrite
+            // composes with injections into the same class.
+            synchronized (InjectionCacheProxy.lockFor(clazz)) {
+                byte[] bytes;
+                if (InjectionCacheProxy.contains(clazz)) {
+                    bytes = InjectionCacheProxy.get(clazz);
+                } else {
+                    bytes = InjectionUtil.getOriginalClassBytes(clazz);
+                }
+                ClassReader cr = new ClassReader(bytes);
+                ClassNode classNode = new ClassNode();
+                cr.accept(classNode, 0);
+
+                collector.collect(classNode);
+
+                fieldRewriter.rewrite(classNode);
+                methodRewriter.rewrite(classNode);
+
+                ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES);
+                classNode.accept(cw);
+                transform(clazz, cw.toByteArray());
+
+                transformedClasses.add(clazz);
             }
-            ClassReader cr = new ClassReader(bytes);
-            ClassNode classNode = new ClassNode();
-            cr.accept(classNode, 0);
-
-            collector.collect(classNode);
-
-            fieldRewriter.rewrite(classNode);
-            methodRewriter.rewrite(classNode);
-
-            ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS | ClassWriter.COMPUTE_FRAMES);
-            classNode.accept(cw);
-            byte[] newBytes = cw.toByteArray();
-
-            transform(clazz, newBytes);
-            InjectionCacheProxy.put(clazz, newBytes);
-
-            transformedClasses.add(clazz);
         }
     }
 
+    /** Removes the instance suppliers bound to the given shadow classes. */
     public static void unbind(Class<?>... shadowClasses) {
         for (Class<?> shadowClass : shadowClasses) {
             context.unbindInstances(shadowClass.getName());
         }
     }
 
+    /**
+     * Forgets every binding and which classes were rewritten (the rewritten bytecode stays in place).
+     */
     public static void reset() {
         context.reset();
         transformedClasses.clear();
     }
 
-    private static void transform(Class<?> clazz, byte[] classBytes) throws UnmodifiableClassException {
-        ClassFileTransformer transformer = (loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
-            if (clazz.getName().equals(className.replace('/', '.'))) {
-                return classBytes;
-            }
-            return null;
-        };
-        inst().addTransformer(transformer, true);
-        inst().retransformClasses(clazz);
-        inst().removeTransformer(transformer);
+    private static void transform(Class<?> clazz, byte[] classBytes) {
+        InjectionCacheProxy.ensureReplayTransformer(inst());
+        byte[] previous = InjectionCacheProxy.get(clazz);
+        InjectionCacheProxy.put(clazz, classBytes);
+        try {
+            inst().retransformClasses(clazz);
+        } catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
+            InjectionCacheProxy.restore(clazz, previous);
+            throw new ClassRedefinitionException(clazz, e);
+        }
     }
 }

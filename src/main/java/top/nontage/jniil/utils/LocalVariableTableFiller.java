@@ -1,5 +1,7 @@
 package top.nontage.jniil.utils;
 
+import top.nontage.jniil.exception.InjectionException;
+import top.nontage.jniil.exception.ClassRedefinitionException;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
@@ -16,6 +18,10 @@ import java.lang.instrument.UnmodifiableClassException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 
+/**
+ * Adds a {@code LocalVariableTable} to classes compiled without {@code -g}, so injectors can refer to
+ * locals by name. Used by {@link top.nontage.jniil.annotations.FillLocalVariableTable}.
+ */
 public class LocalVariableTableFiller {
     /**
      * The JVM's {@link Instrumentation}, looked up on every use.
@@ -29,7 +35,18 @@ public class LocalVariableTableFiller {
         return JNIIL.getInstrumentation();
     }
 
-    public byte[] fillLocalVariableNames(final Class<?> targetClass, boolean debug) throws UnmodifiableClassException {
+    /**
+     * Returns the class's current bytecode with a {@code LocalVariableTable} entry added for every slot
+     * that has none (named after its slot, typed from the parameters or the instructions using it).
+     * The class itself is not changed.
+     *
+     * @param targetClass the loaded class
+     * @param debug       print the generated entries to {@code System.out}
+     * @return the completed class file
+     * @throws ClassRedefinitionException if the JVM refuses to retransform the class (needed to read it)
+     * @throws InjectionException         if the table cannot be generated (the cause says why)
+     */
+    public byte[] fillLocalVariableNames(final Class<?> targetClass, boolean debug) {
         final AtomicReference<byte[]> transformedBytes = new AtomicReference<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
 
@@ -135,19 +152,22 @@ public class LocalVariableTableFiller {
             }
         };
 
+        inst().addTransformer(transformer, true);
         try {
-            inst().addTransformer(transformer, true);
             inst().retransformClasses(targetClass);
+        } catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
+            throw new ClassRedefinitionException(targetClass, e);
         } finally {
             inst().removeTransformer(transformer);
         }
 
         if (failure.get() != null) {
-            throw new RuntimeException("Failed to fill Local Variable Table for " + targetClass.getName(), failure.get());
+            throw new InjectionException("Failed to fill the LocalVariableTable of " + targetClass.getName(), failure.get());
         }
         byte[] result = transformedBytes.get();
         if (result == null)
-            throw new RuntimeException("Failed to generate transformed bytecode for class: " + targetClass.getName());
+            throw new InjectionException("The JVM did not hand the bytecode of " + targetClass.getName()
+                    + " to the LocalVariableTable filler");
 
         return result;
     }

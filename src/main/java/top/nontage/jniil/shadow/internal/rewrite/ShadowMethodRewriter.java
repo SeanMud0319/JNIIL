@@ -8,6 +8,11 @@ import top.nontage.jniil.shadow.internal.metadata.MethodKey;
 import top.nontage.jniil.shadow.internal.metadata.ShadowContext;
 import top.nontage.jniil.shadow.internal.metadata.ShadowMethodInfo;
 
+/**
+ * Rewrites calls to {@code @Shadow} methods into {@code invokedynamic} calls.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class ShadowMethodRewriter {
 
     private final ShadowContext context;

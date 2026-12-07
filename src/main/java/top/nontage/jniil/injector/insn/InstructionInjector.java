@@ -1,5 +1,7 @@
 package top.nontage.jniil.injector.insn;
 
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.tree.*;
@@ -20,9 +22,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
+/**
+ * Injects raw ASM instructions produced by an {@link InsnInjectable} at the anchor chosen by its
+ * {@code @At}.
+ *
+ * <p>Frames are recomputed with {@link ClassWriter#COMPUTE_FRAMES}; the default writer resolves common
+ * super classes through the system and context class loaders and falls back to {@code java/lang/Object}.
+ * Pass a custom writer factory when the target's types are only visible elsewhere.</p>
+ *
+ * <p>Like every injector, a change is applied atomically: see {@link AbstractMethodInjector}.</p>
+ */
 public class InstructionInjector extends AbstractMethodInjector {
     private final Function<ClassReader, ClassWriter> writerFactory;
 
+    /** Creates an injector that uses the loader-aware frame writer described above. */
     public InstructionInjector() {
         // COMPUTE_FRAMES asks ASM to resolve type hierarchies. Its default implementation only sees
         // classes visible to the ASM classloader, which fails for plugin/module targets, so fall back
@@ -30,6 +43,7 @@ public class InstructionInjector extends AbstractMethodInjector {
         this.writerFactory = FrameWriter::new;
     }
 
+    /** @param writerFactory creates the {@link ClassWriter} used to assemble the new bytecode */
     public InstructionInjector(Function<ClassReader, ClassWriter> writerFactory) {
         this.writerFactory = writerFactory;
     }
@@ -78,21 +92,48 @@ public class InstructionInjector extends AbstractMethodInjector {
 
     // You can see there's many things similar to FunctionalInjector, but in runtime, there are in different classloader so we can't direct access their member
     @Override
-    public void inject(Object... injectable) throws Exception {
+    public void inject(Object... injectable) {
         for (Object i : injectable) this.inject(i);
     }
 
+    /**
+     * Applies an {@link InsnInjectable}: calls its {@code apply} with the anchor found by its
+     * {@code @At}, and splices the returned instructions into the target method.
+     *
+     * @param injectableInstance an {@link InsnInjectable}
+     * @throws InjectionConfigException          if the hook is declared incorrectly
+     * @throws InjectionTargetNotFoundException  if the target class, method or anchor does not exist
+     * @throws BytecodeVerifyException           if ASM cannot assemble the result or the pre-flight
+     *                                           verifier rejects it
+     * @throws ClassRedefinitionException        if the JVM rejects the result
+     * @throws IllegalArgumentException          if {@code injectableInstance} is {@code null} or not an
+     *                                           {@link InsnInjectable}
+     */
     @Override
-    public void inject(Object injectableInstance) throws Exception {
+    public void inject(Object injectableInstance) {
+        try {
+            injectInstructions(injectableInstance);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Exception e) {
+            throw translate("Instruction injection of " + injectableInstance.getClass().getName(), e);
+        }
+    }
+
+    private void injectInstructions(Object injectableInstance) throws Exception {
+        if (injectableInstance == null) {
+            throw new IllegalArgumentException("Injectable cannot be null");
+        }
         if (!(injectableInstance instanceof InsnInjectable)) {
-            throw new InjectionException("Class: " + injectableInstance.getClass().getName() + " needs to implement InsnInjectable");
+            throw new IllegalArgumentException("Class " + injectableInstance.getClass().getName()
+                    + " must implement InsnInjectable to be used with InstructionInjector");
         }
 
         InsnInjectable insnInjectable = (InsnInjectable) injectableInstance;
         Method applyMethod = insnInjectable.getClass().getDeclaredMethod("apply", InsnContext.class, InsnList.class);
         At at = applyMethod.getAnnotation(At.class);
         if (at == null) {
-            throw new IllegalStateException("InsnInjectable implementation must have @At annotation on apply method: "
+            throw new InjectionConfigException("InsnInjectable implementation must have @At annotation on apply method: "
                     + insnInjectable.getClass().getName());
         }
 
@@ -131,7 +172,10 @@ public class InstructionInjector extends AbstractMethodInjector {
                 }
             }
 
-            if (targetMethod == null) throw new NoSuchMethodException(info.methodName + " in " + info.typeName);
+            if (targetMethod == null) {
+            throw new InjectionTargetNotFoundException("Method " + info.methodName + " with parameters "
+                    + java.util.Arrays.toString(info.methodParams) + " not found in " + info.typeName);
+        }
 
             AbstractInsnNode anchor = findAnchorByAt(targetMethod, at);
 
@@ -158,8 +202,7 @@ public class InstructionInjector extends AbstractMethodInjector {
             }
 
             ClassWriter cw = writerFactory.apply(cr);
-            cn.accept(cw);
-            byte[] finalBytecode = cw.toByteArray();
+            byte[] finalBytecode = assemble(cn, cw, info.typeName);
 
             if (JNIIL.isBytecodeVerifying()) {
                 BytecodeVerifier.verify(info.typeName, baseBytecode, finalBytecode);

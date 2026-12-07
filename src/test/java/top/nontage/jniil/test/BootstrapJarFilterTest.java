@@ -54,6 +54,10 @@ class BootstrapJarFilterTest {
         assertTrue(containsPrefix(entries, "top/nontage/jniil/injector/cache/"),
                 "the injected-bytecode cache is shared by monitor and must be kept");
 
+        assertTrue(entries.contains("top/nontage/jniil/exception/JNIILException.class"),
+                "the exceptions thrown by bootstrap-resident classes must be kept");
+        assertFalse(entries.contains("top/nontage/jniil/exception/BootstrapException.class"),
+                "BootstrapException is thrown before the append and must stay in the application loader");
         assertFalse(entries.contains("top/nontage/jniil/agent/JNIILBootstrap.class"),
                 "agent classes stay in the application class loader");
         assertFalse(containsPrefix(entries, "top/nontage/jniil/accessor/"),

@@ -37,6 +37,8 @@ and zero-overhead reflection replacement.
     - [Monitor](#monitor)
     - [Accessor](#accessor)
 - [Additional APIs](#additional-apis)
+- [Error Handling](#error-handling)
+- [Reverting Injections](#reverting-injections)
 - [Project Structure](#project-structure)
 - [Build & Test](#build--test)
 - [License](#license)
@@ -93,7 +95,9 @@ public class Main {
 ```
 
 `JNIILBootstrap.install(...)` must run **before** any other JNIIL class is touched, otherwise the core
-classes end up in the wrong classloader and JNIIL aborts with an explanatory error.
+classes end up in the wrong classloader and JNIIL aborts with an explanatory error. Keep the class that
+calls `install()` free of JNIIL types (no fields, locals or `catch` clauses of JNIIL classes); if
+installation fails, `install()` throws a `BootstrapException`, which is an `IllegalStateException`.
 
 ### Choosing a mode
 
@@ -239,9 +243,11 @@ public class MyHooks implements FunctionalInjectable {
 - `@After` - Method exit interception
 - `@At(line)` - Specific source line interception
 - `@At(opcode)` - Specific bytecode instruction interception
-- `@Capture` - Extract local variables by name or slot index
+- `@Capture` - Extract local variables by name or slot index (`info.getLocal` / `setLocal` throw
+  `NoSuchLocalVariableException` for a local that was not captured)
 - `info.cancel()` - Cancel method execution
-- `info.setReturnValue()` - Override return value
+- `info.setReturnValue()` - Override return value (cancelling a method that returns a primitive requires
+  a return value, otherwise the target throws `IllegalStateException`)
 
 ---
 
@@ -288,8 +294,10 @@ public class MonitorDemo {
 
 **Semantics worth knowing:**
 
-- Listener exceptions propagate to the caller of the intercepted method (a `RuntimeException` from a
+- Listener exceptions propagate unchanged to the caller of the intercepted method (an exception from a
   listener replaces the method's normal execution).
+- Hooking failures are `MonitorException` (for example the caller cannot be determined) or
+  `ClassRedefinitionException` (the JVM refused the hooked class; the class stays unchanged).
 - Cancelling a **constructor** cannot undo the allocation: the caller receives a partially initialized
   object.
 - Calls made from *inside* a listener are not monitored again (per-thread re-entrancy guard).
@@ -343,7 +351,7 @@ String result = accessor.greet("Hello");
 
 - Interface methods must NOT be static
 - Use `isStatic = true` for static fields or methods
-- Mismatch between `isStatic` and actual target throws an exception
+- Mismatch between `isStatic` and actual target throws an `AccessorException`
 - Generating a setter for a `final` field is rejected (use `UnsafeUtil.forceSet` instead)
 
 **Bootstrap classes (Java 22+):** a target loaded by the bootstrap classloader needs the accessor
@@ -363,12 +371,74 @@ classloader as well.
 | `@FillLocalVariableTable` | Add missing local-variable entries before injecting |
 | `@InjectClassInfo` | Define a class into a target classloader (requires an explicit anchor) |
 | `ClassInjector` | Programmatic version of `@InjectClassInfo` |
-| `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | Roll back an injection |
+| `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | Roll back an injection (see [Reverting Injections](#reverting-injections)) |
 | `JNIIL.enableClassOutput(dir)` / `enableMethodOutput(dir)` | Dump instrumented classes for debugging |
-| `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | Bytecode verification switches |
+| `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | Bytecode verification switches (an enabled check that fails throws `BytecodeVerifyException`) |
+| `JNIIL.setFunctionalVerifyToggle` | Check that the target's classloader can see a Functional hook class |
+| `ExprBuilder` | Build Javassist source for Standard injection without string concatenation |
 
-**Shadow subsystem:** still present in the artifact but unmaintained/experimental (no tests, no
-documentation), so it should not be relied upon.
+**Shadow subsystem:** deprecated. It is still present in the artifact but unmaintained (no tests), so it
+should not be relied upon.
+
+---
+
+## Error Handling
+
+Every JNIIL method throws **unchecked** exceptions only; `inject(...)`, `InjectionReverter.revertInjection`,
+`InjectionUtil.getOriginalClassBytes` and `ClassInjector.injectClass` declare no checked exceptions.
+
+```
+JNIILException                         JNIIL could not do what was asked
+├─ InjectionException                  an injection, class injection or revert failed
+│  ├─ InjectionConfigException         the hook is declared incorrectly
+│  ├─ InjectionTargetNotFoundException class / method / anchor / local / thread not found
+│  ├─ BytecodeVerifyException          the new bytecode is invalid (verifier or ASM)
+│  └─ ClassRedefinitionException       the JVM refused the new bytecode
+├─ AccessorException                   an accessor could not be generated
+├─ MonitorException                    InvocationMonitor could not hook a method / find the caller
+├─ UnsafeAccessException               a low-level UnsafeUtil access failed
+└─ NoSuchLocalVariableException        a requested local variable is not available
+
+BootstrapException (extends IllegalStateException)   JNIILBootstrap.install() failed
+```
+
+- **A `JNIILException` always means JNIIL failed.** Exceptions thrown by *your* code that JNIIL runs (a
+  method invoked through `UnsafeUtil.forceInvoke`, a constructor run by `forceNewInstance`, an
+  `InvocationListener`, an injected hook) propagate unchanged, checked ones included.
+- **Standard exceptions keep their meaning:** `IllegalArgumentException` for invalid arguments (checked before
+  anything changes), `UnsupportedOperationException` for something this configuration or JVM does not offer
+  (for example a revert with revert storage off), `IllegalStateException` for use in the wrong state (for
+  example `JNIIL.getInstrumentation()` before `install()`).
+- **A failed change leaves no trace:** the class keeps its previous bytecode, and the bytecode cache and revert
+  history are unchanged. When one `inject` call applies several hook methods, the ones applied before the
+  failure stay applied.
+- `BootstrapException` is deliberately **not** a `JNIILException`: it can be thrown before the bootstrap jar
+  exists, and loading the JNIIL hierarchy at that point would leave a second copy in the application
+  classloader. For the same reason, do not name JNIIL types (including exception types in `catch` clauses) in
+  the class that calls `install()`.
+
+The full rules are in the Javadoc of the `top.nontage.jniil.exception` package.
+
+---
+
+## Reverting Injections
+
+```java
+JNIIL.setStoreRevertByteCode(true);           // before injecting; keeps one class file per change
+injector.inject(new MyHooks());
+
+List<InjectionRecord> history = InjectionRecord.getInjectionHistory(MyTarget.class);
+InjectionReverter.revertInjection(history.get(0)); // back to the bytecode from before that injection
+```
+
+- A record holds the bytecode the class had **before** that change. Reverting it also drops every later record
+  of that class, so older records stay valid and newer ones are gone.
+- Every change (all injectors, `InvocationMonitor`, `@FillLocalVariableTable`) goes through one shared bytecode
+  cache, so a later change builds on the earlier ones and a retransformation by another agent replays the
+  current state instead of losing it.
+- With revert storage off, `getInjectionHistory` and `revertInjection` throw `UnsupportedOperationException`.
+  A record that is no longer in the history (already reverted, or dropped by an earlier revert) is rejected with
+  `IllegalArgumentException`.
 
 ---
 
@@ -380,14 +450,17 @@ src/
 │   ├── accessor/          # AccessorFactory and related classes
 │   ├── agent/             # JNIILBootstrap - framework initialization
 │   ├── annotations/       # @Accessor, @Invoker, @Before, @After, @At, @Capture, ...
+│   ├── builder/           # ExprBuilder - Javassist source builder for Standard injection
+│   ├── exception/         # JNIILException hierarchy and BootstrapException
 │   ├── injector/          # Injector implementations
 │   │   ├── functional/    # FunctionalInjector (event-driven)
 │   │   ├── insn/          # InstructionInjector (ASM-based)
 │   │   ├── cache/         # cross-classloader bytecode cache
 │   │   ├── revert/        # InjectionReverter
 │   │   └── StandardMethodInjector (Javassist-based)
+│   ├── interfaces/        # Injectable, FunctionalInjectable, InsnInjectable
 │   ├── monitor/           # InvocationMonitor (AOP-style interception)
-│   ├── shadow/            # experimental shadow subsystem
+│   ├── shadow/            # deprecated shadow subsystem
 │   ├── utils/             # Utility classes
 │   └── verify/            # BytecodeVerifier
 │
@@ -418,6 +491,10 @@ src/
 ./gradlew testInjectionUtil
 ./gradlew testUnsafeUtil
 ./gradlew testJvmContext
+./gradlew testUnsafeBridge   # Unsafe bridge + bootstrap jar filter
+
+# Run the tests on another JVM (the build itself always targets Java 8)
+./gradlew test -PtestJvm=8
 
 # Run manual examples (they use MODE.ATTACH_API, so the task adds
 # -Djdk.attach.allowAttachSelf=true and the required --add-opens flags)
@@ -485,6 +562,8 @@ API。該函式庫支援執行時期方法修改、AOP 風格的方法攔截，�
     - [Monitor](#monitor-1)
     - [Accessor](#accessor-1)
 - [其他 API](#其他-api)
+- [錯誤處理](#錯誤處理)
+- [還原注入](#還原注入)
 - [專案結構](#專案結構)
 - [建置與測試](#建置與測試)
 - [授權條款](#授權條款)
@@ -541,7 +620,8 @@ public class Main {
 ```
 
 `JNIILBootstrap.install(...)` 必須在任何其他 JNIIL 類別被使用之前執行，否則核心類別會落到錯的
-classloader，JNIIL 會直接中止並說明原因。
+classloader，JNIIL 會直接中止並說明原因。呼叫 `install()` 的類別不要使用 JNIIL 型別（欄位、區域變數或
+`catch` 子句都不行）；安裝失敗時 `install()` 會拋出 `BootstrapException`，它是 `IllegalStateException`。
 
 ### 模式選擇
 
@@ -684,9 +764,11 @@ public class MyHooks implements FunctionalInjectable {
 - `@After` - 方法出口攔截
 - `@At(line)` - 特定原始碼行攔截
 - `@At(opcode)` - 特定位元組碼指令攔截
-- `@Capture` - 按名稱或 slot 索引提取區域變數
+- `@Capture` - 按名稱或 slot 索引提取區域變數（未捕獲的變數，`info.getLocal` / `setLocal` 會拋出
+  `NoSuchLocalVariableException`）
 - `info.cancel()` - 取消方法執行
-- `info.setReturnValue()` - 覆寫回傳值
+- `info.setReturnValue()` - 覆寫回傳值（取消回傳基本型別的方法時必須設定回傳值，否則目標方法會拋出
+  `IllegalStateException`）
 
 ---
 
@@ -733,7 +815,9 @@ public class MonitorDemo {
 
 **需要知道的語意：**
 
-- listener 拋出的例外會傳給被攔截方法的呼叫端（等於取代原本的執行）。
+- listener 拋出的例外會原樣傳給被攔截方法的呼叫端（等於取代原本的執行）。
+- hook 失敗時拋出 `MonitorException`（例如無法判斷呼叫者）或 `ClassRedefinitionException`（JVM 拒絕被
+  hook 的類別；類別維持原狀）。
 - 取消（cancel）**建構子**無法回收已配置的物件：呼叫端會拿到「部分初始化」的實例。
 - 在 listener 內部呼叫的其他被監控方法不會再次被攔截（per-thread 重入保護）。
 
@@ -784,7 +868,7 @@ String result = accessor.greet("Hello");
 
 - 介面方法不能是 `static`
 - 靜態欄位或方法使用 `isStatic = true`
-- `isStatic` 與實際目標不符時會拋出例外
+- `isStatic` 與實際目標不符時會拋出 `AccessorException`
 - 對 `final` 欄位產生 setter 會直接被拒絕（請改用 `UnsafeUtil.forceSet`）
 
 **Bootstrap 類別（Java 22+）：** 目標若由 bootstrap classloader 載入，accessor 介面需要標註
@@ -803,11 +887,68 @@ String result = accessor.greet("Hello");
 | `@FillLocalVariableTable` | 注入前補齊區域變數表 |
 | `@InjectClassInfo` | 把類別定義進目標 classloader（必須明確指定 anchor） |
 | `ClassInjector` | `@InjectClassInfo` 的程式化版本 |
-| `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | 還原注入 |
+| `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | 還原注入（見[還原注入](#還原注入)） |
 | `JNIIL.enableClassOutput(dir)` / `enableMethodOutput(dir)` | 匯出注入後的類別以便除錯 |
-| `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | bytecode 驗證開關 |
+| `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | bytecode 驗證開關（開啟的檢查失敗時拋出 `BytecodeVerifyException`） |
+| `JNIIL.setFunctionalVerifyToggle` | 檢查目標的 classloader 看得到 Functional hook 類別 |
+| `ExprBuilder` | 不用字串拼接就能產生 Standard 注入用的 Javassist 原始碼 |
 
-**Shadow 子系統：** 仍存在於發佈物中，但屬於未維護的實驗性功能（沒有測試、沒有文件），不建議依賴。
+**Shadow 子系統：** 已標記為 deprecated。仍存在於發佈物中，但已不維護（沒有測試），不建議依賴。
+
+---
+
+## 錯誤處理
+
+JNIIL 的方法只會拋出 **unchecked** 例外；`inject(...)`、`InjectionReverter.revertInjection`、
+`InjectionUtil.getOriginalClassBytes`、`ClassInjector.injectClass` 都不宣告 checked 例外。
+
+```
+JNIILException                         JNIIL 無法完成要求的動作
+├─ InjectionException                  注入、類別注入或還原失敗
+│  ├─ InjectionConfigException         hook 宣告錯誤
+│  ├─ InjectionTargetNotFoundException 找不到類別 / 方法 / anchor / 區域變數 / 執行緒
+│  ├─ BytecodeVerifyException          新的 bytecode 無效（驗證器或 ASM）
+│  └─ ClassRedefinitionException       JVM 拒絕新的 bytecode
+├─ AccessorException                   無法產生 accessor
+├─ MonitorException                    InvocationMonitor 無法 hook 方法 / 找不到呼叫者
+├─ UnsafeAccessException               UnsafeUtil 的底層存取失敗
+└─ NoSuchLocalVariableException        要求的區域變數不存在
+
+BootstrapException（繼承 IllegalStateException）   JNIILBootstrap.install() 失敗
+```
+
+- **`JNIILException` 一定代表 JNIIL 失敗。** JNIIL 代你執行的**你的**程式碼（透過 `UnsafeUtil.forceInvoke`
+  呼叫的方法、`forceNewInstance` 執行的建構子、`InvocationListener`、注入的 hook）拋出的例外會原樣傳出，
+  checked 例外也一樣。
+- **標準例外維持標準意義：** `IllegalArgumentException` 表示參數無效（在任何修改之前就檢查）、
+  `UnsupportedOperationException` 表示此設定或 JVM 不提供該操作（例如未開啟還原儲存時還原）、
+  `IllegalStateException` 表示在錯誤的狀態下使用（例如 `install()` 之前呼叫 `JNIIL.getInstrumentation()`）。
+- **失敗的修改不留痕跡：** 類別保留原本的 bytecode，bytecode 快取與還原歷史都不變。一次 `inject` 套用多個
+  hook 方法時，失敗之前已套用的會保留。
+- `BootstrapException` 刻意**不是** `JNIILException`：它可能在 bootstrap jar 存在之前就被拋出，那時載入 JNIIL
+  的例外階層會在應用程式 classloader 留下第二份。同理，呼叫 `install()` 的類別不要提到任何 JNIIL 型別
+  （包含 `catch` 子句中的例外型別）。
+
+完整規則見 `top.nontage.jniil.exception` 套件的 Javadoc。
+
+---
+
+## 還原注入
+
+```java
+JNIIL.setStoreRevertByteCode(true);           // 注入前開啟；每次修改保留一份類別檔
+injector.inject(new MyHooks());
+
+List<InjectionRecord> history = InjectionRecord.getInjectionHistory(MyTarget.class);
+InjectionReverter.revertInjection(history.get(0)); // 回到該次注入之前的 bytecode
+```
+
+- 每筆紀錄保存的是該次修改**之前**的 bytecode。還原某筆紀錄時，該類別在它之後的紀錄也會一併移除，因此較舊的
+  紀錄仍然有效，較新的則消失。
+- 所有修改（各種 injector、`InvocationMonitor`、`@FillLocalVariableTable`）都經過同一個共享的 bytecode 快取，
+  後來的修改會建立在先前的修改之上；其他 agent 觸發 retransform 時會重播目前的狀態，而不是遺失修改。
+- 未開啟還原儲存時，`getInjectionHistory` 與 `revertInjection` 會拋出 `UnsupportedOperationException`。
+  已不在歷史中的紀錄（已還原過，或被較早的還原一併移除）會以 `IllegalArgumentException` 拒絕。
 
 ---
 
@@ -819,14 +960,17 @@ src/
 │   ├── accessor/          # AccessorFactory 及相關類別
 │   ├── agent/             # JNIILBootstrap - 框架初始化
 │   ├── annotations/       # @Accessor, @Invoker, @Before, @After, @At, @Capture, ...
+│   ├── builder/           # ExprBuilder - Standard 注入用的 Javassist 原始碼產生器
+│   ├── exception/         # JNIILException 例外階層與 BootstrapException
 │   ├── injector/          # Injector 實作
 │   │   ├── functional/    # FunctionalInjector（事件驅動）
 │   │   ├── insn/          # InstructionInjector（基於 ASM）
 │   │   ├── cache/         # 跨 classloader 的 bytecode 快取
 │   │   ├── revert/        # InjectionReverter
 │   │   └── StandardMethodInjector（基於 Javassist）
+│   ├── interfaces/        # Injectable、FunctionalInjectable、InsnInjectable
 │   ├── monitor/           # InvocationMonitor（AOP 風格攔截）
-│   ├── shadow/            # 實驗性 shadow 子系統
+│   ├── shadow/            # 已 deprecated 的 shadow 子系統
 │   ├── utils/             # 工具類別
 │   └── verify/            # BytecodeVerifier
 │
@@ -857,6 +1001,10 @@ src/
 ./gradlew testInjectionUtil
 ./gradlew testUnsafeUtil
 ./gradlew testJvmContext
+./gradlew testUnsafeBridge   # Unsafe bridge 與 bootstrap jar 過濾
+
+# 在其他 JVM 上執行測試（編譯目標固定是 Java 8）
+./gradlew test -PtestJvm=8
 
 # 執行手動範例（使用 MODE.ATTACH_API，任務會自動加上
 # -Djdk.attach.allowAttachSelf=true 與必要的 --add-opens）

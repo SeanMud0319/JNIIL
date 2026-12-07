@@ -1,0 +1,22 @@
+<html>
+<body>
+Reports <code>@At</code> and <code>@InvokeRedirect</code> settings JNIIL rejects, and anchors it would not find in the
+target method.
+<p>Configuration checks (need only the annotation):</p>
+<ul>
+    <li><code>@At</code> with both <code>line</code> and <code>opcode</code> (Standard injection rejects it; elsewhere
+        <code>line</code> wins), or with neither;</li>
+    <li>opcodes that are not JVM opcodes, <code>LDC_W</code>/<code>LDC2_W</code> (ASM reports both as
+        <code>LDC</code>), an <code>identifier</code> on instructions that never carry one, and <code>ordinal</code>
+        below 1;</li>
+    <li><code>@At(override = true)</code> outside <code>InsnInjectable.apply</code>, and an <code>@At</code> ignored
+        because <code>@Before</code>/<code>@After</code> take precedence.</li>
+</ul>
+<p>Anchor checks search the target method's bytecode with the same rules as the runtime: a <code>line</code> with no
+code, no instruction matching <code>opcode</code> and <code>identifier</code> (or <code>target</code>), and an
+<code>ordinal</code> past the last match. For <code>@InvokeRedirect</code> it also notices when the call exists but
+is compiled to another invoke opcode, and offers to switch.</p>
+<p>The anchor checks need an up-to-date class file of the target: a library class, or project code that has been
+compiled since its last change. Without one only the configuration checks run.</p>
+</body>
+</html>

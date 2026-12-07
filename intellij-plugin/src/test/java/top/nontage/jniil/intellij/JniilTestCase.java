@@ -32,8 +32,9 @@ public abstract class JniilTestCase extends LightJavaCodeInsightFixtureTestCase 
         myFixture.addClass(a + "public @interface Before {}");
         myFixture.addClass(a + "public @interface After {}");
         myFixture.addClass(a + "public @interface Overwrite {}");
-        myFixture.addClass(a + "public @interface At { int line() default -1; int opcode() default 114514; String identifier() default \"\"; boolean shiftAfter() default false; }");
-        myFixture.addClass(a + "public @interface InvokeRedirect { String target() default \"\"; }");
+        myFixture.addClass(a + "public @interface At { int UNSET_OPCODE = 114514; int line() default -1; int opcode() default UNSET_OPCODE; String identifier() default \"\"; int ordinal() default 1; boolean shiftAfter() default false; boolean override() default false; boolean debug() default false; }");
+        myFixture.addClass(a + "public @interface InvokeRedirect { Opcode value(); String target(); int ordinal() default 1; enum Opcode { INVOKEVIRTUAL, INVOKESTATIC, INVOKESPECIAL, INVOKEINTERFACE } }");
+        myFixture.addClass("package org.objectweb.asm; public interface Opcodes { int BIPUSH = 16; int LDC = 18; int LDC_W = 19; int RETURN = 177; int GETFIELD = 180; int PUTFIELD = 181; int INVOKEVIRTUAL = 182; int INVOKESPECIAL = 183; int INVOKESTATIC = 184; int ATHROW = 191; int TABLESWITCH = 170; }");
         myFixture.addClass(a + "public @interface Capture { String[] value(); }");
         myFixture.addClass(a + "public @interface Accessor { String value() default \"\"; boolean isStatic() default false; }");
         myFixture.addClass(a + "public @interface Invoker { String value() default \"\"; boolean isStatic() default false; }");

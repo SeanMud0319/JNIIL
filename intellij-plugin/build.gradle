@@ -37,6 +37,18 @@ dependencies {
     testRuntimeOnly 'org.opentest4j:opentest4j:1.3.0'
 }
 
+// A small compiled library for AnchorTest: @At / @InvokeRedirect are matched against real bytecode, and
+// the platform's test runtime has no javac to compile it on the fly.
+sourceSets {
+    anchorLib
+}
+
+tasks.named('test') {
+    dependsOn tasks.named('compileAnchorLibJava')
+    systemProperty 'jniil.anchorLib.classes', sourceSets.anchorLib.java.destinationDirectory.get().asFile.absolutePath
+    systemProperty 'jniil.anchorLib.sources', file('src/anchorLib/java').absolutePath
+}
+
 intellijPlatform {
     // The plugin has no settings page, so there is nothing to index for the settings search.
     buildSearchableOptions = false

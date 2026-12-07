@@ -9,9 +9,12 @@
     <ul>
         <li>Navigation, completion and rename for the class and method names in <code>@InjectMethodInfo</code>,
             <code>@Accessor</code>, <code>@Invoker</code> and the name-based <code>UnsafeUtil</code> calls</li>
-        <li>Gutter icons from a hook to its target method, and from a target method to every hook injecting it</li>
+        <li>Navigation and completion for <code>@At(identifier)</code> and <code>@InvokeRedirect(target)</code>,
+            matched against the target method's bytecode with JNIIL's own rules</li>
+        <li>Gutter icons from a hook to its target method (or the exact call / line its <code>@At</code> or
+            <code>@InvokeRedirect</code> selects), and from the target back to every hook injecting it</li>
         <li>Inspections that report, while you type, the configuration errors JNIIL would otherwise only throw at
-            runtime: missing targets, wrong hook signatures, and JNIIL types used in the class that calls
+            runtime: missing targets, <code>@At</code> / <code>@InvokeRedirect</code> anchors that match nothing, wrong hook signatures, and JNIIL types used in the class that calls
             <code>JNIILBootstrap.install()</code></li>
     </ul>
     ]]></description>
@@ -36,6 +39,10 @@
                          displayName="Hook method JNIIL rejects"
                          enabledByDefault="true" level="ERROR"
                          implementationClass="top.nontage.jniil.intellij.inspection.JniilHookSignatureInspection"/>
+        <localInspection language="JAVA" shortName="JniilInjectionPoint" groupName="JNIIL"
+                         displayName="@At / @InvokeRedirect anchor JNIIL cannot find"
+                         enabledByDefault="true" level="ERROR"
+                         implementationClass="top.nontage.jniil.intellij.inspection.JniilInjectionPointInspection"/>
         <localInspection language="JAVA" shortName="JniilInstallClass" groupName="JNIIL"
                          displayName="JNIIL type used in the class that calls install()"
                          enabledByDefault="true" level="WARNING"

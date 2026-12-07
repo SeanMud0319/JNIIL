@@ -452,12 +452,22 @@ The `intellij-plugin/` subproject is an IntelliJ IDEA plugin (2024.3 or newer) f
   `@Accessor("field")` / `@Invoker("method")`, resolved against the classes the interface is used with in
   `AccessorFactory.getAccessor(target, Iface.class)`; and the field or method names passed to
   `UnsafeUtil.forceInvokeSlow` / `forceGetMH` / `forceSetMH`.
-- **Gutter icons in both directions:** from a hook to the method it injects, and from an injected method to every
-  hook that injects it.
+- **`@At` and `@InvokeRedirect` checked against the target's bytecode,** with the same matching rules as the
+  runtime (which differ between Standard and Functional/Instruction injection): `identifier` / `target` navigate to
+  the called method, accessed field or created class, and complete with what the target method actually contains
+  for the configured opcode.
+- **Gutter icons in both directions:** from a hook to the method it injects (or to the exact call or line its
+  `@At` / `@InvokeRedirect` selects), from an injected method to every hook that injects it, and from that call
+  or line in the target's source back to its hooks.
 - **Inspections** for mistakes JNIIL would otherwise only report at runtime:
   - a target class, method or overload JNIIL would not find (with a quick fix that selects an existing overload);
   - Functional hooks that are not `public static void`, do not take a single `MethodInfo`, or lack
     `@InjectMethodInfo`; `@Capture` with `@Overwrite`; `InsnInjectable.apply` without `@At`;
+  - `@At` / `@InvokeRedirect` that JNIIL rejects or whose anchor matches nothing: both or neither of `line` and
+    `opcode`, `LDC_W`/`LDC2_W`, an `identifier` on instructions that never carry one, a line without code, no
+    matching instruction, an `ordinal` past the last match, and a redirect compiled to another invoke opcode (with
+    a quick fix). The anchor checks need an up-to-date class file of the target: a library class, or project
+    code compiled since its last change;
   - JNIIL types used in the class that calls `JNIILBootstrap.install()`.
 
 Build it with `./gradlew :intellij-plugin:buildPlugin` and install the zip from
@@ -992,11 +1002,19 @@ InjectionReverter.revertInjection(history.get(0)); // 回到該次注入之前�
   `targetTypeInternalName`（包含 `Outer$Inner`）和 `targetMethodParams`；`@Accessor("field")` / `@Invoker("method")`，
   依照介面在 `AccessorFactory.getAccessor(target, Iface.class)` 中搭配的類別解析；以及傳給
   `UnsafeUtil.forceInvokeSlow` / `forceGetMH` / `forceSetMH` 的欄位或方法名稱。
-- **雙向 gutter 圖示：** 從 hook 跳到它注入的方法，也能從被注入的方法跳到所有注入它的 hook。
+- **`@At` 與 `@InvokeRedirect` 直接對照目標的 bytecode**，比對規則與執行時期相同（Standard 和 Functional/Instruction
+  注入的規則不一樣）：`identifier` / `target` 可以跳到被呼叫的方法、被存取的欄位或被建立的類別，補全時列出目標方法
+  在該 opcode 下實際有的內容。
+- **雙向 gutter 圖示：** 從 hook 跳到它注入的方法（若有 `@At` / `@InvokeRedirect`，直接跳到它選中的那個呼叫或那一行），
+  從被注入的方法跳到所有注入它的 hook，也能從目標原始碼中的那個呼叫或那一行跳回 hook。
 - **檢查**，把原本要到執行時期才會發現的錯誤提前標出來：
   - JNIIL 找不到的目標類別、方法或 overload（附 quick fix，可直接選擇現有的 overload）；
   - Functional hook 不是 `public static void`、參數不是單一個 `MethodInfo`，或缺少 `@InjectMethodInfo`；
     `@Capture` 與 `@Overwrite` 同時使用；`InsnInjectable.apply` 缺少 `@At`；
+  - JNIIL 會拒絕、或錨點找不到任何東西的 `@At` / `@InvokeRedirect`：`line` 和 `opcode` 同時設定或都沒設定、
+    `LDC_W`/`LDC2_W`、在不帶識別名稱的指令上設定 `identifier`、沒有程式碼的行、沒有符合的指令、`ordinal`
+    超過最後一個符合項，以及重導的呼叫實際上是另一種 invoke opcode（附 quick fix）。錨點檢查需要目標的最新
+    class 檔：library 的類別，或修改後已重新編譯的專案程式碼；
   - 在呼叫 `JNIILBootstrap.install()` 的類別中使用 JNIIL 型別。
 
 用 `./gradlew :intellij-plugin:buildPlugin` 建置，再從 *Settings → Plugins → ⚙ → Install Plugin from Disk* 安裝

@@ -3,6 +3,7 @@ package top.nontage.jniil.intellij;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiClass;
+import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiMethod;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.searches.AnnotatedElementsSearch;
@@ -31,6 +32,13 @@ public final class HookIndex {
         return hooks == null ? List.of() : hooks;
     }
 
+    /** @return every indexed hook, each once */
+    public static @NotNull Set<PsiMethod> allHooks(@NotNull Project project) {
+        Set<PsiMethod> result = new LinkedHashSet<>();
+        for (List<PsiMethod> hooks : index(project).values()) result.addAll(hooks);
+        return result;
+    }
+
     private static Map<PsiMethod, List<PsiMethod>> index(Project project) {
         return CachedValuesManager.getManager(project).getCachedValue(project, () ->
                 CachedValueProvider.Result.create(build(project), PsiModificationTracker.MODIFICATION_COUNT));
@@ -48,6 +56,11 @@ public final class HookIndex {
             if (target == null) continue;
             for (PsiMethod method : target.resolve()) {
                 result.computeIfAbsent(method, k -> new ArrayList<>()).add(hook);
+                // A library method is also shown through its attached source.
+                PsiElement source = method.getNavigationElement();
+                if (source instanceof PsiMethod && source != method) {
+                    result.computeIfAbsent((PsiMethod) source, k -> new ArrayList<>()).add(hook);
+                }
             }
         }
         for (List<PsiMethod> hooks : result.values()) {

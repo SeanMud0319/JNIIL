@@ -24,6 +24,8 @@ import java.util.List;
  *     <li>{@code @InjectMethodInfo(targetTypeInternalName, targetMethodName, targetMethodParams)}</li>
  *     <li>{@code @Accessor("field")} and {@code @Invoker("method")}, against the classes the interface is
  *     used with (see {@link AccessorTargets})</li>
+ *     <li>{@code @At(identifier)} and {@code @InvokeRedirect(target)}, against the instructions of the
+ *     target method (see {@link AnchorIdentifierReference})</li>
  *     <li>{@code UnsafeUtil.forceInvokeSlow(Type.class, "method", ...)} and
  *     {@code UnsafeUtil.forceGetMH/forceSetMH(objOrClass, "field", ...)}</li>
  * </ul>
@@ -74,6 +76,22 @@ public final class JniilReferenceContributor extends PsiReferenceContributor {
                         return new PsiReference[]{new AccessorReference((PsiLiteralExpression) element, true)};
                     }
                 });
+
+        PsiReferenceProvider anchorIdentifier = new PsiReferenceProvider() {
+            @Override
+            public PsiReference @NotNull [] getReferencesByElement(@NotNull PsiElement element,
+                                                                   @NotNull ProcessingContext context) {
+                return new PsiReference[]{new AnchorIdentifierReference((PsiLiteralExpression) element)};
+            }
+        };
+        registrar.registerReferenceProvider(
+                PsiJavaPatterns.literalExpression().insideAnnotationParam(
+                        StandardPatterns.string().equalTo(JniilNames.AT), "identifier"),
+                anchorIdentifier);
+        registrar.registerReferenceProvider(
+                PsiJavaPatterns.literalExpression().insideAnnotationParam(
+                        StandardPatterns.string().equalTo(JniilNames.INVOKE_REDIRECT), "target"),
+                anchorIdentifier);
 
         registrar.registerReferenceProvider(
                 PsiJavaPatterns.literalExpression().methodCallParameter(1, PsiJavaPatterns.psiMethod()

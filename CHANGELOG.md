@@ -84,4 +84,25 @@ Java ClassLoader 的搜尋邏輯是透過遞迴從當前 Class 開始詢問註�
 呼叫 System.load() 是為了獲取 Instrumentation 也就是在這階段我沒有任何手段可以 retransform，在這階段使用 Unsafe 也會產生警告訊息，所以透過記憶體偏移量操作
 System, Module, PrintStream, FilterOutputStream 等都不行，我也試過直接追蹤到 System.load() 的實作，基本上都一樣，所以這個警告訊息目前無法透過啟動參數以外的方式關掉
 
+# 2026 / 12 / 7
+## n ai
+## Unsafe 重寫
+首先，我的 library 啟動做的第一件事情就是載入 dll 去 JVM 內部呼叫 On_Attach 把 instrumentation 摳出來，上面的 restricted method warning 就是在使用 System.load() 就觸發了，所以這代表這個階段沒有辦法用 instrumentation 去控制 module 的權限，這是一個先有雞還是先有蛋的問題。
+關於 Unsafe 本身，他沒有辦法對 module 做任何操作，所以當時的唯一解法只有加 vm options 關掉警告。
+
+那我找到的繞過方式嚴格來說還是有利用到 Unsafe 但不是真的用到。
+Unsafe 分成兩個
+sun.misc.Unsafe : jdk.unsupported (module)
+jdk.internal.Unsafe : java.base (module)
+sun.misc 的所有實作都被轉發到 jdk.internal，所有的檢查也都只有在 sun.misc 做
+具體作法是利用 jdk.unsupported 需要直接存取 internal unsafe
+所以先透過  MethodHandles.privateLookupIn(sunUnsafe, MethodHandles.lookup()); 拿到 sun unsafe 的 lookup
+再透過這個 lookup 把一個寫好的 class define 進去 jdk.unsupported sun.misc.Bridge 他做的事情就是提供幾個方法直接操作 internal unsafe
+然後透過 internal unsafe 把 java.lang.Pwn define 進去 java.base 這時候就可以直接操作所有東西了 我是直接呼叫 module 的 enableNativeAccessAllUnnamed 這樣警告訊息就沒了
+所以實際上是利用 jdk.unsupported 當跳板去操作 internal unsafe 最後到 java.base 本身就有最高權限的地方
+那你可能會想說幹嘛不直接反射拿 sun.unsafe 做一樣的事情就好 那問題在於要從 sun.unsafe 取得 intenral.unsafe 需要 staticFieldBase 這種記憶體 method 這邊就會觸發權限檢查產生出警告或是拒絕存取
+啊我上面講的東西可以繞過 --sun-misc-unsafe-memory-access=deny java26 27一樣可以用
+講更簡單就是利用sun.misc.Unsafe的模組還沒死來當跳板拿到最高權限 但是只是拿來當跳板沒有實際用到 所以那些權限檢查也不會觸發
+所以這個越權實際上是越到 internal unsafe 再去幫其他人開後門
+
 (c) Nontage 2026 All rights reserved.

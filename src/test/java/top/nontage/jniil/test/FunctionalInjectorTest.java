@@ -6,18 +6,23 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import top.nontage.jniil.agent.JNIILBootstrap;
+import top.nontage.jniil.exception.InjectionConfigException;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 import top.nontage.jniil.injector.functional.FunctionalInjector;
 import top.nontage.jniil.test.injector.functional.FunctionalAtHooks;
+import top.nontage.jniil.test.injector.functional.FunctionalBadParameterHooks;
 import top.nontage.jniil.test.injector.functional.FunctionalCancelHooks;
 import top.nontage.jniil.test.injector.functional.FunctionalLifecycleHooks;
+import top.nontage.jniil.test.injector.functional.FunctionalNoArgHooks;
 import top.nontage.jniil.test.target.FunctionalTarget;
+import top.nontage.jniil.test.target.LoopTarget;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -171,5 +176,28 @@ class FunctionalInjectorTest {
                 () -> assertTrue(output.contains("[JNIIL-Hook] getLoginAttempts intercepted")),
                 () -> assertEquals(1, attempts)
         );
+    }
+
+    @Test
+    @DisplayName("Test 8: a hook without parameters, inside a loop")
+    void testHookWithoutParameters() throws Exception {
+        FunctionalNoArgHooks.calls = 0;
+        new FunctionalInjector().inject(new FunctionalNoArgHooks());
+
+        int sum = new LoopTarget().sum(4);
+
+        assertAll(
+                () -> assertEquals(6, sum, "the target must still compute its result"),
+                () -> assertEquals(4, FunctionalNoArgHooks.calls, "the hook runs once per iteration")
+        );
+    }
+
+    @Test
+    @DisplayName("Test 9: a hook parameter other than MethodInfo is a configuration error")
+    void testHookWithWrongParameter() {
+        InjectionConfigException e = assertThrows(InjectionConfigException.class,
+                () -> new FunctionalInjector().inject(new FunctionalBadParameterHooks()));
+        assertTrue(e.getMessage().contains("no parameters or a single MethodInfo"), e.getMessage());
+        assertEquals(6, new LoopTarget().sum(4), "the target must be left as it was");
     }
 }

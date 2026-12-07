@@ -457,7 +457,10 @@ public class MethodInfoCodeGenerator {
         String injectMethodName = injectionMethod.getName();
         String injectMethodDesc = getMethodDescriptor(injectionMethod);
 
-        list.add(new VarInsnNode(Opcodes.ALOAD, infoVar));
+        // A hook may leave out the MethodInfo; pushing it anyway would leave it on the operand stack.
+        if (injectionMethod.getParameterCount() > 0) {
+            list.add(new VarInsnNode(Opcodes.ALOAD, infoVar));
+        }
         list.add(new MethodInsnNode(
                 Opcodes.INVOKESTATIC,
                 injectClassDesc,

@@ -36,8 +36,8 @@ import java.util.List;
  * <p>Each hook method is a {@code public static} method with {@code @InjectMethodInfo} and a placement
  * annotation. The injector rewrites the target method (through ASM) to call the hook with a
  * {@link MethodInfo} carrying {@code this}, the arguments and any captured locals, then applies what the
- * hook changed (arguments, locals, return value, cancellation). The hook class must be visible from the
- * target's class loader.</p>
+ * hook changed (arguments, locals, return value, cancellation). A hook that needs none of that may take no
+ * parameters instead. The hook class must be visible from the target's class loader.</p>
  *
  * <p>Like every injector, a change is applied atomically per hook method: see {@link AbstractMethodInjector}.</p>
  */
@@ -250,6 +250,13 @@ public class FunctionalInjector extends AbstractMethodInjector {
         }
         if (method.getReturnType() != void.class) {
             throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName() + " must return void");
+        }
+        // @InvokeRedirect hooks are checked against InvokeRedirectInfo when their code is generated.
+        Class<?>[] params = method.getParameterTypes();
+        if (!method.isAnnotationPresent(InvokeRedirect.class)
+                && !(params.length == 0 || (params.length == 1 && params[0] == MethodInfo.class))) {
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName()
+                    + " must take no parameters or a single MethodInfo. Found: " + java.util.Arrays.toString(params));
         }
     }
 

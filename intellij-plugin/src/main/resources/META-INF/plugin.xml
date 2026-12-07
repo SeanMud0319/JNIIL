@@ -28,6 +28,12 @@
 
         <psi.referenceContributor language="JAVA"
                                   implementation="top.nontage.jniil.intellij.reference.JniilReferenceContributor"/>
+        <!-- Java never pops completion up inside string literals; JNIIL's member names should. -->
+        <completion.confidence language="JAVA" order="before javaSkipAutopopupInStrings"
+                               implementationClass="top.nontage.jniil.intellij.reference.JniilCompletionConfidence"/>
+        <!-- No word completion in those literals: only real members and instructions can be valid there. -->
+        <completion.contributor language="JAVA" order="first"
+                                implementationClass="top.nontage.jniil.intellij.reference.JniilCompletionContributor"/>
         <codeInsight.lineMarkerProvider language="JAVA"
                                         implementationClass="top.nontage.jniil.intellij.marker.JniilLineMarkerProvider"/>
 

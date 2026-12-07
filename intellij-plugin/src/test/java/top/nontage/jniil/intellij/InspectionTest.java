@@ -108,7 +108,15 @@ public class InspectionTest extends JniilTestCase {
 
                     @InjectMethodInfo(targetType = Target.class, targetMethodName = "logout")
                     @After
-                    public static void wrongParameter<error descr="Functional hook methods take exactly one parameter: MethodInfo">(String s)</error> {}
+                    public static void wrongParameter<error descr="Functional hook methods take no parameters or a single MethodInfo">(String s)</error> {}
+
+                    @InjectMethodInfo(targetType = Target.class, targetMethodName = "logout")
+                    @After
+                    public static void noParameters() {}
+
+                    @InjectMethodInfo(targetType = Target.class, targetMethodName = "logout")
+                    @InvokeRedirect(value = InvokeRedirect.Opcode.INVOKEVIRTUAL, target = "x")
+                    public static void redirectWithout<error descr="@InvokeRedirect hooks take exactly one parameter: InvokeRedirectInfo">()</error> {}
 
                     @Before
                     public static void <error descr="Functional hooks need @InjectMethodInfo: FunctionalInjectable cannot describe the target through its methods">noTarget</error>(MethodInfo info) {}

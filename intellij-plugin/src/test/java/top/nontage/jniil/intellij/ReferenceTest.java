@@ -79,6 +79,69 @@ public class ReferenceTest extends JniilTestCase {
         assertFalse("Functional injection does not see inherited methods: " + lookups, lookups.contains("inherited"));
     }
 
+    /** What the editor asks before popping completion up while typing: the first non-UNSURE answer wins. */
+    private boolean autopopupSkipped() {
+        int offset = myFixture.getCaretOffset();
+        PsiElement context = myFixture.getFile().findElementAt(offset - 1);
+        for (com.intellij.codeInsight.completion.CompletionConfidence confidence :
+                com.intellij.codeInsight.completion.CompletionConfidenceEP.forLanguage(com.intellij.lang.java.JavaLanguage.INSTANCE)) {
+            com.intellij.util.ThreeState answer =
+                    confidence.shouldSkipAutopopup(myFixture.getEditor(), context, myFixture.getFile(), offset);
+            if (answer != com.intellij.util.ThreeState.UNSURE) return answer == com.intellij.util.ThreeState.YES;
+        }
+        return false;
+    }
+
+    public void testCompletionPopsUpWhileTypingAMethodName() {
+        addTarget();
+        myFixture.configureByText("Hooks.java", HOOK_HEADER + """
+                public class Hooks implements FunctionalInjectable {
+                    @InjectMethodInfo(targetType = Target.class, targetMethodName = "lo<caret>")
+                    @Before
+                    public static void before() {}
+                }""");
+        assertFalse("typing in targetMethodName must pop completion up", autopopupSkipped());
+    }
+
+    public void testNoWordCompletionInJniilNames() {
+        addTarget();
+        myFixture.configureByText("Hooks.java", HOOK_HEADER + """
+                public class Hooks implements FunctionalInjectable {
+                    static final String NOISE = "lonelyWord";
+
+                    @InjectMethodInfo(targetType = Target.class, targetMethodName = "lo<caret>")
+                    @Before
+                    public static void before() {}
+                }""");
+        myFixture.completeBasic();
+        List<String> lookups = myFixture.getLookupElementStrings();
+        assertNotNull(lookups);
+        assertTrue(lookups.toString(), lookups.containsAll(List.of("login", "logout")));
+        assertFalse("words from the file are no member names: " + lookups, lookups.contains("lonelyWord"));
+    }
+
+    public void testOtherStringsKeepWordCompletion() {
+        myFixture.configureByText("Plain.java", """
+                class Plain {
+                    String noise = "lonelyWord";
+                    String s = "lonel<caret>";
+                }""");
+        myFixture.completeBasic();
+        myFixture.checkResult("""
+                class Plain {
+                    String noise = "lonelyWord";
+                    String s = "lonelyWord<caret>";
+                }""");
+    }
+
+    public void testOtherStringsKeepJavasNoPopupRule() {
+        myFixture.configureByText("Plain.java", """
+                class Plain {
+                    String s = "lo<caret>";
+                }""");
+        assertTrue(autopopupSkipped());
+    }
+
     public void testRenamingTheTargetMethodUpdatesTheHook() {
         addTarget();
         PsiFile hooks = myFixture.addFileToProject("demo/Hooks.java", HOOK_HEADER + """

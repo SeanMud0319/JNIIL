@@ -60,10 +60,15 @@ public final class JniilHookSignatureInspection extends AbstractBaseJavaLocalIns
         boolean redirect = has(method, JniilNames.INVOKE_REDIRECT);
         String expected = redirect ? JniilNames.INVOKE_REDIRECT_INFO : JniilNames.METHOD_INFO;
         PsiParameter[] parameters = method.getParameterList().getParameters();
-        if (parameters.length != 1 || !expected.equals(parameters[0].getType().getCanonicalText())) {
+        // FunctionalInjector does not check the parameters, and a hook without any runs; @InvokeRedirect
+        // rejects anything but one InvokeRedirectInfo (MethodInfoCodeGenerator#generateInvokeRedirectCode).
+        boolean takesInfo = parameters.length == 1 && expected.equals(parameters[0].getType().getCanonicalText());
+        boolean noParameters = parameters.length == 0 && !redirect;
+        if (!takesInfo && !noParameters) {
             String simple = expected.substring(expected.lastIndexOf('.') + 1);
             holder.registerProblem(method.getParameterList(),
-                    (redirect ? "@InvokeRedirect hooks" : "Functional hook methods") + " take exactly one parameter: " + simple,
+                    redirect ? "@InvokeRedirect hooks take exactly one parameter: " + simple
+                            : "Functional hook methods take no parameters or a single " + simple,
                     ProblemHighlightType.GENERIC_ERROR);
         }
 

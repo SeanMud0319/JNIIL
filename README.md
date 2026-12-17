@@ -63,7 +63,7 @@ and zero-overhead reflection replacement.
 
 ```gradle
 dependencies {
-    implementation("top.nontage:jniil:2.0.1")
+    implementation("top.nontage:jniil:2.0.2")
 }
 ```
 
@@ -74,7 +74,7 @@ dependencies {
 <dependency>
     <groupId>top.nontage</groupId>
     <artifactId>jniil</artifactId>
-    <version>2.0.1</version>
+    <version>2.0.2</version>
 </dependency>
 ```
 
@@ -635,7 +635,7 @@ API。該函式庫支援執行時期方法修改、AOP 風格的方法攔截，�
 
 ```gradle
 dependencies {
-    implementation("top.nontage:jniil:2.0.1")
+    implementation("top.nontage:jniil:2.0.2")
 }
 ```
 
@@ -646,7 +646,7 @@ dependencies {
 <dependency>
     <groupId>top.nontage</groupId>
     <artifactId>jniil</artifactId>
-    <version>2.0.1</version>
+    <version>2.0.2</version>
 </dependency>
 ```
 

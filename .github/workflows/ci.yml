@@ -41,6 +41,46 @@ jobs:
           ./gradlew shadowJarTest
           ./gradlew testClasses
 
+      # Maven Central rate-limits GitHub runners (HTTP 429). The test jobs below therefore do not download
+      # anything from it: this job resolves every dependency they need once, including the buildscript
+      # plugins that only Java 11+ applies and the Gradle 9 versions used on Java 25/26, and hands the
+      # result to them as a read-only dependency cache (GRADLE_RO_DEP_CACHE) in the workspace artifact.
+      - name: Set up JDK 21 to resolve the dependencies of newer JVMs
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Install the Gradle versions used on Java 25 and 26
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.1.0-rc-1'
+          cache-disabled: true
+
+      - name: Install Gradle 9.4.0
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.0'
+          cache-disabled: true
+
+      - name: Resolve the test dependencies with every Gradle version
+        run: |
+          RESOLVE=(--no-daemon -PskipIntellijPlugin "-Porg.gradle.java.installations.paths=$JAVA_HOME_8_X64"
+                   dependencies --configuration testRuntimeClasspath)
+          INSTALLS="$RUNNER_TEMP/.gradle-actions/gradle-installations/installs"
+          ./gradlew "${RESOLVE[@]}" > /dev/null
+          "$INSTALLS/gradle-9.1.0-rc-1/bin/gradle" "${RESOLVE[@]}" > /dev/null
+          "$INSTALLS/gradle-9.4.0/bin/gradle" "${RESOLVE[@]}" > /dev/null
+
+      - name: Export the dependency cache
+        run: |
+          ./gradlew --stop
+          mkdir -p .gradle-ro-cache
+          cp -r ~/.gradle/caches/modules-2 .gradle-ro-cache/
+          find .gradle-ro-cache/modules-2 -name '*.lock' -delete
+          rm -f .gradle-ro-cache/modules-2/gc.properties
+          du -sh .gradle-ro-cache
+
       - name: Upload Workspace Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -58,6 +98,11 @@ jobs:
         java: [8, 11, 17, 21, 22, 25, 26]
 
     runs-on: ${{ matrix.os }}
+
+    # Dependencies come from the cache the build job resolved (see there); Gradle only falls back to
+    # Maven Central for something missing from it.
+    env:
+      GRADLE_RO_DEP_CACHE: ${{ github.workspace }}/.gradle-ro-cache
 
     steps:
       - name: Download Workspace Artifact
@@ -105,6 +150,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ matrix.java == 26 && '9.4.0' || matrix.java >= 25 && '9.1.0-rc-1' || 'wrapper' }}
+          # The read-only dependency cache replaces it; one Gradle cache per matrix entry only fills the
+          # repository's cache storage.
+          cache-disabled: true
 
       - name: Make gradlew executable
         if: runner.os != 'Windows'

@@ -125,7 +125,9 @@ final class AnchorIdentifierReference extends PsiPolyVariantReferenceBase<PsiLit
             for (String suggestion : Insns.suggestions(insn)) {
                 if (result.containsKey(suggestion)) continue;
                 String tail = insn instanceof MethodInsnNode ? ((MethodInsnNode) insn).desc : "";
+                // Typing the dotted form still finds the internal one.
                 result.put(suggestion, LookupElementBuilder.create(suggestion)
+                        .withLookupString(suggestion.replace('/', '.'))
                         .withIcon(insn instanceof FieldInsnNode ? AllIcons.Nodes.Field
                                 : insn instanceof MethodInsnNode ? AllIcons.Nodes.Method : null)
                         .withTailText(" " + tail + "  line " + Insns.lineOf(insn), true)

@@ -178,8 +178,22 @@ public class AnchorTest extends JniilTestCase {
         myFixture.completeBasic();
         List<String> strings = myFixture.getLookupElementStrings();
         assertNotNull(strings);
-        assertTrue(strings.toString(), strings.containsAll(List.of("count", "lib.Service.count")));
+        assertTrue(strings.toString(), strings.containsAll(List.of("count", "lib/Service.count")));
         assertFalse(strings.toString(), strings.contains("println"));
+    }
+
+    public void testInternalNameIdentifierResolvesAndMatches() {
+        myFixture.configureByText("Hooks.java",
+                redirect("@InvokeRedirect(value = InvokeRedirect.Opcode.INVOKEVIRTUAL, target = \"java/io/PrintStream.print<caret>ln\")"));
+        PsiPolyVariantReference reference = (PsiPolyVariantReference) myFixture.getReferenceAtCaretPositionWithAssertion();
+        assertEquals(1, reference.multiResolve(false).length);
+        assertEquals(List.of(), errors());
+    }
+
+    public void testDottedPrefixFindsTheInternalName() {
+        myFixture.configureByText("Hooks.java", functional("@At(opcode = Opcodes.GETFIELD, identifier = \"lib.Serv<caret>\")"));
+        myFixture.completeBasic();
+        assertTrue(myFixture.getFile().getText().contains("identifier = \"lib/Service.count\""));
     }
 
     public void testConfigurationErrors() {

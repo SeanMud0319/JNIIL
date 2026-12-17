@@ -156,19 +156,22 @@ public final class Insns {
         return false;
     }
 
-    /** @return identifiers worth offering in completion for an instruction */
+    /**
+     * @return identifiers worth offering in completion for an instruction; class names in internal form
+     * ({@code java/lang/Long.longValue}), which both engines accept like the dotted one
+     */
     public static @NotNull List<String> suggestions(@NotNull AbstractInsnNode insn) {
         List<String> result = new ArrayList<>();
         if (insn instanceof MethodInsnNode) {
             MethodInsnNode m = (MethodInsnNode) insn;
             result.add(m.name);
-            result.add(m.owner.replace('/', '.') + "." + m.name);
+            result.add(m.owner + "." + m.name);
         } else if (insn instanceof FieldInsnNode) {
             FieldInsnNode f = (FieldInsnNode) insn;
             result.add(f.name);
-            result.add(f.owner.replace('/', '.') + "." + f.name);
+            result.add(f.owner + "." + f.name);
         } else if (insn instanceof TypeInsnNode) {
-            result.add(((TypeInsnNode) insn).desc.replace('/', '.'));
+            result.add(((TypeInsnNode) insn).desc);
         } else if (insn instanceof LdcInsnNode && ((LdcInsnNode) insn).cst instanceof String) {
             result.add((String) ((LdcInsnNode) insn).cst);
         } else if (insn instanceof VarInsnNode) {

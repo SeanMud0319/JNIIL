@@ -2,6 +2,11 @@ package top.nontage.jniil.shadow.internal.metadata;
 
 import java.util.Objects;
 
+/**
+ * Identity of a method (owner, name, descriptor) used as a map key.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class MethodKey {
     public final String owner;
     public final String name;

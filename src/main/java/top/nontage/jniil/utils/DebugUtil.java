@@ -1,7 +1,14 @@
 package top.nontage.jniil.utils;
 
+/**
+ * Runtime environment helpers.
+ */
 public class DebugUtil {
 
+    /**
+     * @return the feature version of the running JVM ({@code 8} for 1.8, {@code 21} for 21.0.2, ...)
+     * @throws NumberFormatException if {@code java.specification.version} has an unknown format
+     */
     public static int getJavaVersion() {
         String spec = System.getProperty("java.specification.version");
         if (spec == null || spec.isEmpty()) {

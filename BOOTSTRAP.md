@@ -22,7 +22,8 @@ In modular architectures (OSGi, JPMS, custom classloader isolation), each module
 flowchart TD
     Start(["Start: Call JNIILBootstrap.install()"]) --> CheckInst{Instrumentation<br/>already set?}
     CheckInst -->|Yes| Done([Complete])
-    CheckInst -->|No| Mode{Select Mode}
+    CheckInst -->|No| NativeAccess["JdkAccess.prepareNativeAccess()<br/>Module.*EnableNativeAccess (JDK24+)<br/>= --enable-native-access"]
+    NativeAccess --> Mode{Select Mode}
     
     Mode -->|ATTACH_API| AttachSelf[Dynamic Self-Attach<br/>VirtualMachine.attach]
     Mode -->|NATIVE| NativeGet[Get Instrumentation<br/>via JvmContext]
@@ -32,35 +33,28 @@ flowchart TD
     LoadAgent --> GotInst[Instrumentation Instance<br/>Acquired]
     NativeGet --> GotInst
     
-    GotInst --> CheckLoad{JNIIL already<br/>in Bootstrap?}
-    CheckLoad -->|Yes| Done
-    CheckLoad -->|No| DefineCore[Unsafe.defineClass<br/>Define Core Classes to Bootstrap]
-    
-    DefineCore --> DefineDetail["Define Classes:<br/>• JNIIL<br/>• JNIIL$InjectionOutputConfig<br/>• MethodInfo<br/>• InsnContext"]
-    
-    DefineDetail --> LocateJar[Locate JNIIL JAR]
+    GotInst --> LocateJar[Locate JNIIL JAR]
     LocateJar --> LocateDetail["Search Order:<br/>1. CodeSource of JNIILBootstrap.class<br/>2. .m2/repository<br/>3. Gradle cache"]
     
     LocateDetail --> FilterJar[Filter JAR Contents]
-    FilterJar --> FilterDetail["Keep:<br/>• functional.internal.*<br/>• annotations.*<br/>• interfaces.*<br/>• top.nontage.relocated.*<br/>• javassist.*<br/>• org.objectweb.*<br/><br/>Remove:<br/>• accessor.*<br/>• injector.* (non-functional)<br/>• agent.*<br/>• utils.*<br/>• verify.*"]
+    FilterJar --> FilterDetail["Keep:<br/>• functional.MethodInfo<br/>• insn.InsnContext<br/>• functional.internal.*<br/>• annotations.*<br/>• interfaces.*<br/>• monitor.*<br/>• injector.cache.*<br/>• exception.* (except BootstrapException)<br/>• utils.UnsafeUtil / JdkAccess / InjectionUtil / AccessorUtil / DebugUtil<br/>• verify.BytecodeVerifier<br/>• top.nontage.relocated.*<br/><br/>Remove:<br/>• JNIIL, InvokeRedirectInfo (defined explicitly below)<br/>• accessor.*, builder.*, shadow.*<br/>• injector.* (everything else)<br/>• agent.*<br/>• exception.BootstrapException"]
     
     FilterDetail --> AppendBootstrap[instrumentation.appendToBootstrapClassLoaderSearch<br/>Append Filtered JAR]
     
-    AppendBootstrap --> HandleUnsafe{JDK23+<br/>&& hiddenWarning?}
-    HandleUnsafe -->|Yes| PatchUnsafe[UnsafeTransformer<br/>Modify Unsafe class<br/>Bypass memory access restrictions]
-    HandleUnsafe -->|No| SetInst
+    AppendBootstrap --> DefineCore[Unsafe.defineClass<br/>Define Core Classes to Bootstrap]
+    DefineCore --> DefineDetail["Define Classes:<br/>• JNIIL<br/>• JNIIL$InjectionOutputConfig<br/>• MethodInfo<br/>• InsnContext<br/>• InvokeRedirectInfo"]
     
-    PatchUnsafe --> SetInst["Set Instrumentation<br/>JNIIL.setInstrumentation()"]
+    DefineDetail --> SetInst["Set Instrumentation<br/>JNIIL.setInstrumentation()"]
     
     SetInst --> Verify["Verify & Initialize<br/>JNIILPokaYoke.verifyAndInitialize()"]
-    Verify --> CheckUnsafe{Failed &&<br/>JDK23+?}
-    CheckUnsafe -->|Yes| ThrowDeny[Throw Unsafe Restricted Exception<br/>Suggest forceEnableUnsafe]
-    CheckUnsafe -->|No| Done
-    
-    ThrowDeny --> Done
+    Verify --> Done
     
     Done --> End([End])
 ```
+
+> `sun.misc.Unsafe` is **no longer patched**: the field/memory access used by JNIIL goes through
+> `jdk.internal.misc.Unsafe`, which is reached with a small bridge class that is defined into module
+> `jdk.unsupported` at first use (see "Unsafe & Native Access" below).
 
 ---
 
@@ -72,16 +66,16 @@ flowchart LR
         A[JNIILBootstrap<br/>Loaded by AppClassLoader]
     end
     
-    subgraph Phase2["Phase 2: Core Definition"]
-        B[Unsafe.defineClass<br/>Define JNIIL Core Classes]
-        C[Classes Enter<br/>Bootstrap ClassLoader]
-    end
-    
-    subgraph Phase3["Phase 3: JAR Filtering & Appending"]
+    subgraph Phase2["Phase 2: JAR Filtering & Appending"]
         D[Original JNIIL JAR]
         E[Filter<br/>Remove Non-Core Classes]
         F[Filtered JAR]
         G[appendToBootstrap<br/>ClassLoaderSearch]
+    end
+    
+    subgraph Phase3["Phase 3: Core Definition"]
+        B[Unsafe.defineClass<br/>Define JNIIL Core Classes]
+        C[Classes Enter<br/>Bootstrap ClassLoader]
     end
     
     subgraph Phase4["Phase 4: Final State"]
@@ -91,15 +85,16 @@ flowchart LR
         K[Module B<br/>ClassLoader]
     end
     
-    A --> B
-    B --> C
+    A --> D
     D --> E --> F --> G
-    G --> H
+    G --> B
+    B --> C
+    C --> H
     H -->|Share Core| I
     H -->|Share Core| J
     H -->|Share Core| K
     
-    I -.->|Load Non-Core<br/>accessor, utils, agent| D
+    I -.->|Load Non-Core<br/>accessor, injector, agent, ...| D
 ```
 
 ---
@@ -113,7 +108,7 @@ flowchart TB
         B2["JNIIL Core Classes<br/>(Defined via Unsafe)"]
         B3["functional.internal.*"]
         B4["annotations.*, interfaces.*"]
-        B5["monitor.*"]
+        B5["monitor.*, injector.cache.*, exception.*<br/>UnsafeUtil, InjectionUtil, BytecodeVerifier, ..."]
         B6["top.nontage.relocated.*<br/>(Relocated ASM)"]
         B7["javassist.*, org.objectweb.*"]
     end
@@ -122,7 +117,7 @@ flowchart TB
         A1["Application Code"]
         A2["accessor.*"]
         A3["injector.* (non-functional)"]
-        A4["agent.*, utils.*, verify.*"]
+        A4["agent.*, builder.*, shadow.*<br/>utils.* not listed in Bootstrap"]
         A5["Other Dependencies"]
     end
     
@@ -174,26 +169,90 @@ flowchart LR
 
 ## What's in Each ClassLoader
 
+The single source of truth is `BootstrapJarBuilder.shouldKeepClass(...)` (which classes enter the
+filtered bootstrap jar) plus the explicit `Unsafe.defineClass(...)` list in `JNIILBootstrap`.
+
 ### Bootstrap ClassLoader
 
 - JDK core classes (`java.*`, `javax.*`, `sun.*`)
-- `top.nontage.jniil.JNIIL` (via Unsafe)
-- `top.nontage.jniil.JNIIL$InjectionOutputConfig` (via Unsafe)
-- `top.nontage.jniil.injector.functional.internal.*`
-- `top.nontage.jniil.annotations.*`
-- `top.nontage.jniil.interfaces.*`
-- `top.nontage.jniil.monitor.*`
-- `top.nontage.relocated.*` (relocated ASM)
-- `javassist.*`
-- `org.objectweb.*` (original ASM)
+- Defined explicitly via `Unsafe.defineClass`:
+  - `top.nontage.jniil.JNIIL`
+  - `top.nontage.jniil.JNIIL$InjectionOutputConfig`
+  - `top.nontage.jniil.injector.functional.MethodInfo`
+  - `top.nontage.jniil.injector.functional.InvokeRedirectInfo`
+  - `top.nontage.jniil.injector.insn.InsnContext`
+- From the filtered jar:
+  - `top.nontage.jniil.injector.functional.internal.*`
+  - `top.nontage.jniil.annotations.*`
+  - `top.nontage.jniil.interfaces.*`
+  - `top.nontage.jniil.monitor.*` (monitor has to reach bootstrap-loaded classes)
+  - `top.nontage.jniil.injector.cache.*` (the shared bytecode cache, per-class locks and revert history
+    used by every injector, `InvocationMonitor` and `InjectionReverter`; the data itself lives in a
+    hidden class defined in a parent-less loader, so it is shared even by separate copies of JNIIL)
+  - `top.nontage.jniil.exception.*` except `BootstrapException`
+  - `top.nontage.jniil.utils.UnsafeUtil`, `JdkAccess`, `InjectionUtil`, `AccessorUtil`, `DebugUtil`
+  - `top.nontage.jniil.verify.BytecodeVerifier`
+  - `top.nontage.relocated.*` (relocated ASM/Javassist in the published jar)
+
+> Note: the `utils`/`verify`/`exception`/`injector.cache` entries are transitive dependencies of
+> `monitor` and of the injected `ClassLoader` hook, so they must live in bootstrap as well.
+
+### Unsafe & Native Access (Java 9+, JDK 24+)
+
+JDK 23 deprecated the memory-access methods of `sun.misc.Unsafe` and JDK 24 can deny them outright
+(`--sun-misc-unsafe-memory-access=deny`); JDK 24 also restricts native library loading
+(`--enable-native-access`, JEP 472). JNIIL therefore never patches `sun.misc.Unsafe` (the old
+`UnsafeTransformer` is gone) and needs no start-up flag:
+
+1. `JdkAccess` calls `MethodHandles.privateLookupIn(sun.misc.Unsafe.class, lookup())`. That works
+   without any flag because `jdk.unsupported` opens `sun.misc` unconditionally.
+2. Through that lookup it defines `sun.misc.JNIILAccess` — a two-method bridge — into module
+   `jdk.unsupported`. The bridge is the only code allowed to call
+   `jdk.internal.misc.Unsafe.getUnsafe()` (a qualified export from `java.base`), and it reads
+   `MethodHandles.Lookup.IMPL_LOOKUP` with the internal Unsafe, so the reflective field filter is
+   never touched.
+3. Every offset/read/write JNIIL performs (`objectFieldOffset`, `staticFieldBase/Offset`,
+   `allocateInstance`, `getX`/`putX`, `defineClass`) is dispatched to the internal Unsafe through
+   cached `MethodHandle`s built from `IMPL_LOOKUP`, which skips the module access checks.
+4. `install()` grants native access before anything loads `JvmContext`'s native library, using
+   `Module.*EnableNativeAccessToAllUnnamed()` (JDK 24+), the programmatic equivalent of
+   `--enable-native-access=ALL-UNNAMED`.
+
+Java 8 has no internal Unsafe and no such restrictions, so `UnsafeUtil.unsafe` keeps exposing
+`sun.misc.Unsafe` there (and on 9+ as well, for API compatibility) — only JNIIL's own field access is
+routed through the internal implementation. `UnsafeUtil.unsafeAccessMode()` reports which route is
+active.
+
+Verified on JDK 26 with `--sun-misc-unsafe-memory-access=deny --illegal-native-access=deny`:
+`install()` succeeds, field access works, and neither the JEP 471 nor the JEP 472 warning is printed.
+Before the rewrite, `--sun-misc-unsafe-memory-access=deny` failed while acquiring `IMPL_LOOKUP`
+(`UnsupportedOperationException: staticFieldOffset`) and `--illegal-native-access=deny` made
+`MODE.NATIVE` unusable.
+
+### Known limitation: `MODE.NATIVE` and `JAVA_HOME` on Linux
+
+`jvm-context` 1.0.0 resolves `libinstrument.so` from the **`JAVA_HOME` environment variable**, not from
+the running JVM's `java.home`. If `JAVA_HOME` points at a different JDK than the JVM that calls
+`install()`, the wrong `libinstrument.so` is loaded, `Agent_OnAttach` returns `-2`, and JNIIL reports
+`MODE.NATIVE is not available on this platform (…)`. Windows is not affected.
+
+Consequences:
+
+- On Linux, start the process with `JAVA_HOME` pointing at the JDK that runs it (containers usually do
+  this already).
+- The test suite therefore runs on the JVM that runs Gradle instead of on the Java 8 toolchain
+  (`build.gradle` sets `javaLauncher` to the Gradle JVM); the compiled output still targets Java 8.
+- Where `JAVA_HOME` cannot be controlled, use `MODE.ATTACH_API` (needs
+  `-Djdk.attach.allowAttachSelf=true`).
 
 ### Default / App ClassLoader
 
 - `top.nontage.jniil.accessor.*`
-- `top.nontage.jniil.injector.*` (non-functional parts)
+- `top.nontage.jniil.injector.*` (everything except the classes listed above)
 - `top.nontage.jniil.agent.*`
-- `top.nontage.jniil.utils.*`
-- `top.nontage.jniil.verify.*`
+- `top.nontage.jniil.builder.*`, `top.nontage.jniil.shadow.*`
+- the other `top.nontage.jniil.utils.*` classes
+- `top.nontage.jniil.exception.BootstrapException`
 - Application code and dependencies
 
 ### Module ClassLoaders (A, B, ...)
@@ -206,17 +265,38 @@ flowchart LR
 
 ## Key Design Decisions
 
-### Why `Unsafe.defineClass()` before `appendToBootstrapClassLoaderSearch()`?
+### Why is the filtered JAR appended **before** the core classes are defined?
 
-`appendToBootstrapClassLoaderSearch()` only affects **future** class loading. If JNIIL was already loaded by a child ClassLoader, it won't be reloaded into Bootstrap. `Unsafe.defineClass()` forces JNIIL into Bootstrap first, ensuring the shared instance exists.
+`appendToBootstrapClassLoaderSearch()` only affects **future** class loading: the bootstrap loader can
+only find the JNIIL classes once the jar is on its search path. After that, `Unsafe.defineClass()` is
+used for the handful of core classes so that a copy loaded earlier by a child ClassLoader cannot win.
+
+### Why is `BootstrapException` not in the bootstrap jar?
+
+`install()` can fail before `appendToBootstrapClassLoaderSearch()` has run. Throwing or catching a
+`JNIILException` at that point would make the application loader load the whole exception hierarchy
+itself; after the jar is appended, the bootstrap loader has its own copies, and `catch (InjectionException e)`
+in application code would no longer match what JNIIL throws. So `BootstrapException` extends
+`IllegalStateException` (a JDK type) and is excluded from the jar, and `JNIILBootstrap`,
+`LibraryJarFinder` and `JdkAccess` never refer to other JNIIL exception types.
+
+The same rule applies to application code: the class that calls `install()` must not name JNIIL types
+(fields, locals, `catch` clauses), because the verifier may load them while loading that class, before
+`install()` runs. `JNIILPokaYoke` detects such a copy afterwards and fails with a `BootstrapException`
+that names the class.
 
 ### Why `inject(Object)` instead of `inject(Injectable)`?
 
 If parameter is `Injectable`, method signature resolution requires loading the `Injectable` interface. In Bootstrap environment, `Injectable` may not be in Bootstrap's search path → `NoClassDefFoundError`. Using `Object` defers type checking until method body executes.
 
-### Why doesn't `InjectionUtil` cache `Instrumentation` in a static field?
+### Should `Instrumentation` be cached in a static field?
 
-Static fields bind at class initialization time, triggering premature class loading. This risks JNIIL being loaded by a child ClassLoader. Instead, each method call fetches `Instrumentation` from `JNIIL.getInstrumentation()` at runtime.
+No. Every class fetches it through `JNIIL.getInstrumentation()` at the point of use (the injectors,
+`InvocationMonitor`, `InjectionReverter`, `LocalVariableTableFiller` and `ShadowTransformer` each have a
+small `inst()` helper). A `static final` field would be initialized together with its class; if that
+happens before `install()` succeeded (for example between a failed and a retried install),
+`getInstrumentation()` throws `IllegalStateException` and the JVM marks the class as unusable for the rest
+of its life (`NoClassDefFoundError` on every later use).
 
 ---
 

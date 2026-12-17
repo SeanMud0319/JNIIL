@@ -8,6 +8,7 @@ import top.nontage.jniil.accessor.AccessorFactory;
 import top.nontage.jniil.annotations.Accessor;
 import top.nontage.jniil.annotations.BootAccessor;
 import top.nontage.jniil.annotations.Invoker;
+import top.nontage.jniil.exception.AccessorException;
 import top.nontage.jniil.utils.DebugUtil;
 import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.UnsafeUtil;
@@ -18,9 +19,17 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * Generates and caches accessor implementations for {@link top.nontage.jniil.annotations.Accessor}
+ * interfaces. Use {@link top.nontage.jniil.accessor.AccessorFactory} instead of this class.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class AccessorGenerator {
     private static final String MAGIC_ACCESSOR_PATH;
     private static final boolean IS_LEGACY_STRATEGY;
@@ -52,7 +61,8 @@ public class AccessorGenerator {
                 try {
                     c = Class.forName("jdk.internal.reflect.DelegatingClassLoader");
                 } catch (ClassNotFoundException ex) {
-                    throw new RuntimeException(ex);
+                    throw new AccessorException("Neither sun.reflect nor jdk.internal.reflect.DelegatingClassLoader"
+                            + " exists on this JVM; the legacy accessor strategy cannot be used", ex);
                 }
             }
             Object loader = UnsafeUtil.forceNewInstance(c,
@@ -66,32 +76,94 @@ public class AccessorGenerator {
         delegatingClassLoader = tempLoader;
     }
 
+    /**
+     * Generated accessor classes, one per (target class, accessor interface).
+     *
+     * <p>The generated class only depends on the target <b>class</b>, not on a specific instance, so
+     * generating one class per instance would leak a class (and its metaspace) for every object ever
+     * accessed.</p>
+     */
+    private static final ConcurrentHashMap<ClassKey, Class<?>> ACCESSOR_CLASS_CACHE = new ConcurrentHashMap<>();
+
+    /**
+     * Generates (once per target class and interface) and instantiates an accessor for {@code instance}.
+     *
+     * @throws AccessorException if the interface is declared incorrectly for the target, or the accessor
+     *                           class cannot be generated or defined
+     */
     @SuppressWarnings("unchecked")
-    public static <T> T registerAccessor(Object instance, Class<T> accessorInterface) throws Throwable {
+    public static <T> T registerAccessor(Object instance, Class<T> accessorInterface) {
+        Class<?> targetClass = instance.getClass();
+        ClassKey key = new ClassKey(targetClass, accessorInterface);
+
+        Class<?> accessorImpl = ACCESSOR_CLASS_CACHE.get(key);
+        if (accessorImpl == null) {
+            Class<?> created;
+            try {
+                created = createAccessorClass(targetClass, accessorInterface);
+            } catch (AccessorException e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new AccessorException("Failed to define accessor " + accessorInterface.getName()
+                        + " for " + targetClass.getName() + ": " + e, e);
+            }
+            Class<?> raced = ACCESSOR_CLASS_CACHE.putIfAbsent(key, created);
+            accessorImpl = raced != null ? raced : created;
+        }
+        return (T) UnsafeUtil.forceNewInstance(accessorImpl, new Class[]{targetClass}, instance);
+    }
+
+    /**
+     * Generates and defines the accessor implementation class for the given pair.
+     */
+    private static Class<?> createAccessorClass(Class<?> targetClass, Class<?> accessorInterface) throws Throwable {
         if (IS_LEGACY_STRATEGY) {
             if (AccessorInitializer.getAccessorRegistry() == null) {
                 AccessorInitializer.init();
             }
 
-            Class<?> targetClass = instance.getClass();
             GenerateClassData data = generateBytecodeV8(targetClass, accessorInterface);
             Class<?> accessorImpl = InjectionUtil.unsafeInjectClass(delegatingClassLoader, data.name, data.bytes);
             Class<?> registry = AccessorInitializer.getAccessorRegistry();
             registry.getDeclaredMethod("register", String.class, Class.class).invoke(null, data.name, accessorImpl);
-            return (T) UnsafeUtil.forceNewInstance(accessorImpl, new Class[]{targetClass}, instance);
-        } else {
-            Class<?> targetClass = instance.getClass();
-            if (targetClass.getClassLoader() == null && !accessorInterface.isAnnotationPresent(BootAccessor.class)) {
-                throw new UnsupportedOperationException(
-                        "Cannot generate accessor for class in Bootstrap ClassLoader: " + targetClass.getName() +
-                                ". The accessor interface " + accessorInterface.getName() +
-                                " must be annotated with @BootAccessor to be defined in Bootstrap."
-                );
-            }
-            GenerateClassData data = generateBytecodeV22(targetClass, accessorInterface);
-            Class<?> accessorImpl = defineHiddenClassIfAvailable(targetClass, data.bytes);
-            Object accessorInstance = UnsafeUtil.forceNewInstance(accessorImpl, new Class[]{targetClass}, instance);
-            return (T) accessorInstance;
+            return accessorImpl;
+        }
+
+        if (targetClass.getClassLoader() == null && !accessorInterface.isAnnotationPresent(BootAccessor.class)) {
+            throw new AccessorException(
+                    "Cannot generate accessor for class in Bootstrap ClassLoader: " + targetClass.getName() +
+                            ". The accessor interface " + accessorInterface.getName() +
+                            " must be annotated with @BootAccessor to be defined in Bootstrap."
+            );
+        }
+        GenerateClassData data = generateBytecodeV22(targetClass, accessorInterface);
+        return defineHiddenClassIfAvailable(targetClass, data.bytes);
+    }
+
+    /**
+     * Cache key for generated accessor classes: both {@link Class} objects are already unique per
+     * classloader, so plain identity semantics are enough.
+     */
+    private static final class ClassKey {
+        private final Class<?> targetClass;
+        private final Class<?> accessorInterface;
+
+        ClassKey(Class<?> targetClass, Class<?> accessorInterface) {
+            this.targetClass = targetClass;
+            this.accessorInterface = accessorInterface;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof ClassKey)) return false;
+            ClassKey that = (ClassKey) other;
+            return targetClass == that.targetClass && accessorInterface == that.accessorInterface;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * System.identityHashCode(targetClass) + System.identityHashCode(accessorInterface);
         }
     }
 
@@ -125,7 +197,7 @@ public class AccessorGenerator {
             );
             return hiddenLookup.lookupClass();
         } catch (IllegalAccessException e) {
-            throw new UnsupportedOperationException(
+            throw new AccessorException(
                     "Cannot access " + targetClass.getName() +
                             " for hidden class definition. Add 'opens' directive if using modules.", e);
         }
@@ -145,7 +217,7 @@ public class AccessorGenerator {
 
             cw.visitField(Opcodes.ACC_PRIVATE, "target", "L" + targetInternalName + ";", null, null);
 
-            generateConstructorV22(cw, targetClassPath, targetInternalName);
+            generateConstructor(cw, targetClassPath, targetInternalName, "java/lang/Object");
 
             for (Method method : accessorInterface.getDeclaredMethods()) {
                 if (method.isDefault()) continue;
@@ -154,11 +226,11 @@ public class AccessorGenerator {
                 Invoker invoker = method.getAnnotation(Invoker.class);
 
                 if (accessor != null) {
-                    generateAccessorMethodV22(cw, targetClassPath, targetInternalName, targetClass, method, accessor);
+                    generateAccessorMethod(cw, targetClassPath, targetInternalName, targetClass, method, accessor);
                 } else if (invoker != null) {
-                    generateInvokerMethodV22(cw, targetClassPath, targetInternalName, targetClass, method, invoker);
+                    generateInvokerMethod(cw, targetClassPath, targetInternalName, targetClass, method, invoker);
                 } else {
-                    throw new RuntimeException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
+                    throw new AccessorException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
                 }
             }
 
@@ -169,38 +241,29 @@ public class AccessorGenerator {
             data.bytes = cw.toByteArray();
             return data;
 
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to generate bytecode for: " + accessorInterface.getName(), e);
+        } catch (AccessorException e) {
+            throw e;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new AccessorException("Failed to generate bytecode for " + accessorInterface.getName()
+                    + ": " + e.getMessage(), e);
         }
     }
 
-    private static void generateConstructorV22(ClassWriter cw, String targetClassPath, String targetInternalName) {
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "(L" + targetInternalName + ";)V", null, null);
-        mv.visitCode();
-        mv.visitVarInsn(Opcodes.ALOAD, 0);
-        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-        mv.visitVarInsn(Opcodes.ALOAD, 0);
-        mv.visitVarInsn(Opcodes.ALOAD, 1);
-        mv.visitFieldInsn(Opcodes.PUTFIELD, targetClassPath, "target", "L" + targetInternalName + ";");
-        mv.visitInsn(Opcodes.RETURN);
-        mv.visitMaxs(2, 2);
-        mv.visitEnd();
-    }
-
-    private static void generateAccessorMethodV22(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> targetClass, Method method, Accessor accessor) {
+    private static void generateAccessorMethod(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> targetClass, Method method, Accessor accessor) {
         String fieldName = accessor.value().isEmpty() ? inferFieldName(method) : accessor.value();
         boolean isSetter = method.getParameterCount() == 1 && method.getReturnType() == void.class;
         boolean isGetter = method.getParameterCount() == 0 && method.getReturnType() != void.class;
 
         if (!isSetter && !isGetter) {
-            throw new RuntimeException("Accessor method must be getter or setter: " + method);
+            throw new AccessorException("Accessor method must be getter or setter: " + method);
         }
 
         Field targetField;
         try {
-            targetField = targetClass.getDeclaredField(fieldName);
+            targetField = findField(targetClass, fieldName);
         } catch (NoSuchFieldException e) {
-            throw new RuntimeException("Field not found: " + fieldName + " in " + targetClass.getName(), e);
+            throw new AccessorException("Field not found: " + fieldName + " in " + targetClass.getName()
+                    + " (searched the class and its superclasses)", e);
         }
 
         String fieldDesc = Type.getDescriptor(targetField.getType());
@@ -209,8 +272,14 @@ public class AccessorGenerator {
         if (accessor.isStatic() != targetIsStatic) {
             String expected = accessor.isStatic() ? "static" : "instance";
             String actual = targetIsStatic ? "static" : "instance";
-            throw new RuntimeException("Accessor mismatch: annotation declares " + expected +
+            throw new AccessorException("Accessor mismatch: annotation declares " + expected +
                     " but field '" + fieldName + "' is " + actual);
+        }
+
+        if (isSetter && Modifier.isFinal(targetField.getModifiers())) {
+            throw new AccessorException("Cannot generate a setter for final field '" + fieldName
+                    + "' of " + targetClass.getName()
+                    + ". Use UnsafeUtil.forceSet or a VarHandle instead.");
         }
 
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, method.getName(),
@@ -244,7 +313,23 @@ public class AccessorGenerator {
         mv.visitEnd();
     }
 
-    private static void generateInvokerMethodV22(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> targetClass, Method method, Invoker invoker) throws NoSuchMethodException {
+    /**
+     * Computes the local-variable slot of each interface parameter (receiver occupies slot 0).
+     *
+     * <p>{@code long}/{@code double} take two slots, so a plain {@code i + 1} reads the wrong slots for
+     * every parameter that follows them.</p>
+     */
+    private static int[] parameterSlots(Class<?>[] parameterTypes) {
+        int[] slots = new int[parameterTypes.length];
+        int slot = 1;
+        for (int i = 0; i < parameterTypes.length; i++) {
+            slots[i] = slot;
+            slot += Type.getType(parameterTypes[i]).getSize();
+        }
+        return slots;
+    }
+
+    private static void generateInvokerMethod(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> targetClass, Method method, Invoker invoker) throws NoSuchMethodException {
         String targetMethodName = invoker.value().isEmpty() ? inferInvokerMethodName(method) : invoker.value();
         boolean targetIsStatic = invoker.isStatic();
 
@@ -258,9 +343,12 @@ public class AccessorGenerator {
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, method.getName(), Type.getMethodDescriptor(method), null, getExceptions(method));
         mv.visitCode();
 
+        // Argument slots are not simply index + 1: long/double occupy two slots.
+        int[] paramSlots = parameterSlots(interfaceParams);
+
         if (targetIsStatic) {
             for (int i = 0; i < interfaceParams.length; i++) {
-                mv.visitVarInsn(loadOpcode(interfaceParams[i]), i + 1);
+                mv.visitVarInsn(loadOpcode(interfaceParams[i]), paramSlots[i]);
                 if (interfaceParams[i] == Object.class && targetParamTypes[i] != Object.class) {
                     if (targetParamTypes[i].isPrimitive()) {
                         unboxPrimitive(mv, targetParamTypes[i]);
@@ -275,7 +363,7 @@ public class AccessorGenerator {
             mv.visitVarInsn(Opcodes.ALOAD, 0);
             mv.visitFieldInsn(Opcodes.GETFIELD, targetClassPath, "target", "L" + targetInternalName + ";");
             for (int i = 0; i < interfaceParams.length; i++) {
-                mv.visitVarInsn(loadOpcode(interfaceParams[i]), i + 1);
+                mv.visitVarInsn(loadOpcode(interfaceParams[i]), paramSlots[i]);
                 if (interfaceParams[i] == Object.class && targetParamTypes[i] != Object.class) {
                     if (targetParamTypes[i].isPrimitive()) {
                         unboxPrimitive(mv, targetParamTypes[i]);
@@ -297,22 +385,38 @@ public class AccessorGenerator {
         mv.visitEnd();
     }
 
+    /**
+     * Unboxes an {@code Object} argument into the primitive the target method expects.
+     *
+     * <p>The {@code CHECKCAST} is required: the stack slot is statically {@code Object} (the accessor
+     * interface declares it that way), and invoking {@code Integer.intValue()} on an {@code Object}
+     * without narrowing it first is a {@code VerifyError} on the hidden-class path
+     * ({@code Bad type on operand stack} on JDK 9+).</p>
+     */
     private static void unboxPrimitive(MethodVisitor mv, Class<?> primitiveType) {
         if (primitiveType == int.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Integer");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I", false);
         } else if (primitiveType == long.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Long");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Long", "longValue", "()J", false);
         } else if (primitiveType == double.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Double");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Double", "doubleValue", "()D", false);
         } else if (primitiveType == float.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Float");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Float", "floatValue", "()F", false);
         } else if (primitiveType == boolean.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Boolean");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false);
         } else if (primitiveType == byte.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Byte");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Byte", "byteValue", "()B", false);
         } else if (primitiveType == char.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Character");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Character", "charValue", "()C", false);
         } else if (primitiveType == short.class) {
+            mv.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Short");
             mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Short", "shortValue", "()S", false);
         }
     }
@@ -333,7 +437,7 @@ public class AccessorGenerator {
 
             cw.visitField(Opcodes.ACC_PRIVATE, "target", "L" + targetInternalName + ";", null, null);
 
-            generateConstructorV8(cw, targetClassPath, targetInternalName, magicAccessorClass);
+            generateConstructor(cw, targetClassPath, targetInternalName, magicAccessorClass.getName().replace('.', '/'));
 
             for (Method method : accessorInterface.getDeclaredMethods()) {
                 if (method.isDefault()) continue;
@@ -342,11 +446,11 @@ public class AccessorGenerator {
                 Invoker invoker = method.getAnnotation(Invoker.class);
 
                 if (accessor != null) {
-                    generateAccessorMethodV8(cw, targetClassPath, targetInternalName, targetClass, method, accessor);
+                    generateAccessorMethod(cw, targetClassPath, targetInternalName, targetClass, method, accessor);
                 } else if (invoker != null) {
-                    generateInvokerMethodV8(cw, targetClassPath, targetInternalName, targetClass, method, invoker);
+                    generateInvokerMethod(cw, targetClassPath, targetInternalName, targetClass, method, invoker);
                 } else {
-                    throw new RuntimeException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
+                    throw new AccessorException("Method '" + method.getName() + "' in " + accessorInterface.getSimpleName() + " must be annotated with @Accessor or @Invoker");
                 }
             }
 
@@ -357,132 +461,24 @@ public class AccessorGenerator {
             data.bytes = cw.toByteArray();
             return data;
 
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to generate bytecode for: " + accessorInterface.getName(), e);
+        } catch (AccessorException e) {
+            throw e;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new AccessorException("Failed to generate bytecode for " + accessorInterface.getName()
+                    + ": " + e.getMessage(), e);
         }
     }
 
-    private static void generateConstructorV8(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> magicAccessorClass) {
+    private static void generateConstructor(ClassWriter cw, String targetClassPath, String targetInternalName, String superInternalName) {
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "(L" + targetInternalName + ";)V", null, null);
         mv.visitCode();
         mv.visitVarInsn(Opcodes.ALOAD, 0);
-        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, magicAccessorClass.getName().replace('.', '/'), "<init>", "()V", false);
+        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, superInternalName, "<init>", "()V", false);
         mv.visitVarInsn(Opcodes.ALOAD, 0);
         mv.visitVarInsn(Opcodes.ALOAD, 1);
         mv.visitFieldInsn(Opcodes.PUTFIELD, targetClassPath, "target", "L" + targetInternalName + ";");
         mv.visitInsn(Opcodes.RETURN);
         mv.visitMaxs(2, 2);
-        mv.visitEnd();
-    }
-
-    private static void generateAccessorMethodV8(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> targetClass, Method method, Accessor accessor) {
-        String fieldName = accessor.value().isEmpty() ? inferFieldName(method) : accessor.value();
-        boolean isSetter = method.getParameterCount() == 1 && method.getReturnType() == void.class;
-        boolean isGetter = method.getParameterCount() == 0 && method.getReturnType() != void.class;
-
-        if (!isSetter && !isGetter) {
-            throw new RuntimeException("Accessor method must be getter or setter: " + method);
-        }
-
-        Field targetField;
-        try {
-            targetField = targetClass.getDeclaredField(fieldName);
-        } catch (NoSuchFieldException e) {
-            throw new RuntimeException("Field not found: " + fieldName + " in " + targetClass.getName(), e);
-        }
-
-        String fieldDesc = Type.getDescriptor(targetField.getType());
-        boolean targetIsStatic = Modifier.isStatic(targetField.getModifiers());
-
-        if (accessor.isStatic() != targetIsStatic) {
-            String expected = accessor.isStatic() ? "static" : "instance";
-            String actual = targetIsStatic ? "static" : "instance";
-            throw new RuntimeException("Accessor mismatch: annotation declares " + expected +
-                    " but field '" + fieldName + "' is " + actual);
-        }
-
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, method.getName(),
-                Type.getMethodDescriptor(method), null, getExceptions(method));
-        mv.visitCode();
-
-        if (targetIsStatic) {
-            if (isSetter) {
-                mv.visitVarInsn(loadOpcode(method.getParameterTypes()[0]), 1);
-                mv.visitFieldInsn(Opcodes.PUTSTATIC, targetInternalName, fieldName, fieldDesc);
-                mv.visitInsn(Opcodes.RETURN);
-            } else {
-                mv.visitFieldInsn(Opcodes.GETSTATIC, targetInternalName, fieldName, fieldDesc);
-                mv.visitInsn(returnOpcode(method.getReturnType()));
-            }
-        } else {
-            mv.visitVarInsn(Opcodes.ALOAD, 0);
-            mv.visitFieldInsn(Opcodes.GETFIELD, targetClassPath, "target", "L" + targetInternalName + ";");
-
-            if (isSetter) {
-                mv.visitVarInsn(loadOpcode(method.getParameterTypes()[0]), 1);
-                mv.visitFieldInsn(Opcodes.PUTFIELD, targetInternalName, fieldName, fieldDesc);
-                mv.visitInsn(Opcodes.RETURN);
-            } else {
-                mv.visitFieldInsn(Opcodes.GETFIELD, targetInternalName, fieldName, fieldDesc);
-                mv.visitInsn(returnOpcode(method.getReturnType()));
-            }
-        }
-
-        mv.visitMaxs(0, 0);
-        mv.visitEnd();
-    }
-
-    private static void generateInvokerMethodV8(ClassWriter cw, String targetClassPath, String targetInternalName, Class<?> targetClass, Method method, Invoker invoker) throws NoSuchMethodException {
-        String targetMethodName = invoker.value().isEmpty() ? inferInvokerMethodName(method) : invoker.value();
-        boolean targetIsStatic = invoker.isStatic();
-
-        Class<?>[] interfaceParams = method.getParameterTypes();
-        String[] hints = invoker.hints();
-        Class<?>[] resolvedParams = resolveParameterTypes(interfaceParams, hints, targetClass.getClassLoader());
-
-        Method targetMethod = findTargetMethod(targetClass, targetMethodName, resolvedParams, targetIsStatic);
-        Class<?>[] targetParamTypes = targetMethod.getParameterTypes();
-
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, method.getName(),
-                Type.getMethodDescriptor(method), null, getExceptions(method));
-        mv.visitCode();
-
-        if (targetIsStatic) {
-            for (int i = 0; i < interfaceParams.length; i++) {
-                mv.visitVarInsn(loadOpcode(interfaceParams[i]), i + 1);
-                if (interfaceParams[i] == Object.class && targetParamTypes[i] != Object.class) {
-                    if (targetParamTypes[i].isPrimitive()) {
-                        unboxPrimitive(mv, targetParamTypes[i]);
-                    } else {
-                        mv.visitTypeInsn(Opcodes.CHECKCAST, targetParamTypes[i].getName().replace('.', '/'));
-                    }
-                }
-            }
-            String methodDesc = Type.getMethodDescriptor(targetMethod);
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, targetInternalName, targetMethodName, methodDesc, false);
-        } else {
-            mv.visitVarInsn(Opcodes.ALOAD, 0);
-            mv.visitFieldInsn(Opcodes.GETFIELD, targetClassPath, "target", "L" + targetInternalName + ";");
-            for (int i = 0; i < interfaceParams.length; i++) {
-                mv.visitVarInsn(loadOpcode(interfaceParams[i]), i + 1);
-                if (interfaceParams[i] == Object.class && targetParamTypes[i] != Object.class) {
-                    if (targetParamTypes[i].isPrimitive()) {
-                        unboxPrimitive(mv, targetParamTypes[i]);
-                    } else {
-                        mv.visitTypeInsn(Opcodes.CHECKCAST, targetParamTypes[i].getName().replace('.', '/'));
-                    }
-                }
-            }
-            String methodDesc = Type.getMethodDescriptor(targetMethod);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, targetInternalName, targetMethodName, methodDesc, false);
-        }
-
-        if (method.getReturnType() != void.class) {
-            mv.visitInsn(returnOpcode(method.getReturnType()));
-        } else {
-            mv.visitInsn(Opcodes.RETURN);
-        }
-        mv.visitMaxs(0, 0);
         mv.visitEnd();
     }
 
@@ -540,13 +536,41 @@ public class AccessorGenerator {
                 try {
                     return Class.forName(className, false, classLoader);
                 } catch (ClassNotFoundException e) {
-                    throw new RuntimeException("Cannot load class: " + className, e);
+                    throw new AccessorException("Cannot load class: " + className, e);
                 }
         }
     }
 
+    /**
+     * Resolves a field declared by the class or by one of its superclasses.
+     *
+     * <p>The JVM resolves {@code GETFIELD}/{@code PUTFIELD} through the hierarchy, so only the lookup
+     * has to walk upwards.</p>
+     */
+    private static Field findField(Class<?> targetClass, String fieldName) throws NoSuchFieldException {
+        for (Class<?> type = targetClass; type != null && type != Object.class; type = type.getSuperclass()) {
+            try {
+                return type.getDeclaredField(fieldName);
+            } catch (NoSuchFieldException ignored) {
+                // keep looking upwards
+            }
+        }
+        throw new NoSuchFieldException(fieldName);
+    }
+
+    /**
+     * All methods declared by the class and its superclasses (excluding Object).
+     */
+    private static Method[] allMethods(Class<?> targetClass) {
+        List<Method> methods = new ArrayList<>();
+        for (Class<?> type = targetClass; type != null && type != Object.class; type = type.getSuperclass()) {
+            Collections.addAll(methods, type.getDeclaredMethods());
+        }
+        return methods.toArray(new Method[0]);
+    }
+
     private static Method findTargetMethod(Class<?> targetClass, String methodName, Class<?>[] paramTypes, boolean requireStatic) throws NoSuchMethodException {
-        Method[] methods = targetClass.getDeclaredMethods();
+        Method[] methods = allMethods(targetClass);
 
         List<Method> candidates = new ArrayList<>();
         for (Method m : methods) {

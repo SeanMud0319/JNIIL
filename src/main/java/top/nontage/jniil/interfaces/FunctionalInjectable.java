@@ -4,6 +4,18 @@ import javassist.CtMethod;
 
 import java.util.Map;
 
+/**
+ * A hook class for {@link top.nontage.jniil.injector.functional.FunctionalInjector}.
+ *
+ * <p>Implementations declare {@code public static} hook methods annotated with {@code @InjectMethodInfo}
+ * plus a placement annotation ({@code @Before}, {@code @After}, {@code @At}, {@code @Overwrite} or
+ * {@code @InvokeRedirect}). The injector inserts a call to each hook method into its target; the hook
+ * receives a {@link top.nontage.jniil.injector.functional.MethodInfo} (or an
+ * {@link top.nontage.jniil.injector.functional.InvokeRedirectInfo}) to read and change the call.</p>
+ *
+ * <p>All targeting comes from the annotations, so every {@link Injectable} method is overridden here to
+ * throw {@link UnsupportedOperationException}; the injector never calls them. Do not override them.</p>
+ */
 public interface FunctionalInjectable extends Injectable {
 
     @Override

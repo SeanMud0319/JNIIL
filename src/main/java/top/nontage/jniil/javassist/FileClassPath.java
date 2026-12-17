@@ -8,6 +8,11 @@ import java.io.InputStream;
 import java.net.URL;
 import java.nio.file.Files;
 
+/**
+ * {@link ClassPath} backed by a directory of class files.
+ *
+ * <p>Kept because javassist's own {@code DirectoryClassPath} is package private.</p>
+ */
 public class FileClassPath implements ClassPath {
     private final File baseDir;
 
@@ -17,27 +22,21 @@ public class FileClassPath implements ClassPath {
 
     @Override
     public InputStream openClassfile(String classname) throws NotFoundException {
+        File classFile = ClassPathSupport.locate(baseDir, classname);
+        if (classFile == null) return null;
         try {
-            String path = classname.replace('.', File.separatorChar) + ".class";
-            File classFile = new File(baseDir, path);
-            if (classFile.exists()) {
-                return Files.newInputStream(classFile.toPath());
-            }
-            return null;
+            return Files.newInputStream(classFile.toPath());
         } catch (Exception e) {
-            throw new NotFoundException("Could not open class file for " + classname);
+            throw new NotFoundException("Could not open class file for " + classname, e);
         }
     }
 
     @Override
     public URL find(String classname) {
+        File classFile = ClassPathSupport.locate(baseDir, classname);
+        if (classFile == null) return null;
         try {
-            String path = classname.replace('.', File.separatorChar) + ".class";
-            File classFile = new File(baseDir, path);
-            if (classFile.exists()) {
-                return classFile.toURI().toURL();
-            }
-            return null;
+            return classFile.toURI().toURL();
         } catch (Exception e) {
             return null;
         }

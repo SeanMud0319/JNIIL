@@ -22,6 +22,10 @@ if (JavaVersion.current().isJava11Compatible()) {
 }
 
 java {
+    // Compilation needs a real Java 8 JDK: the project imports sun.misc.Unsafe and sun.reflect.Reflection,
+    // which `--release 8` hides and which no longer exist on newer JDKs. CI therefore has to make a
+    // Java 8 installation discoverable to Gradle (ubuntu runners keep it in /opt/hostedtoolcache and only
+    // expose it as JAVA_HOME_8_X64; see .github/workflows/ci.yml).
     toolchain {
         languageVersion = JavaLanguageVersion.of(8)
     }
@@ -63,6 +67,14 @@ tasks.shadowJar {
     relocate 'org.objectweb.asm', 'top.nontage.relocated.asm'
     mergeServiceFiles()
     configurations = [project.configurations.runtimeClasspath]
+
+    // The bundled libraries require their notices to be preserved in the distributed artifact.
+    from('LICENSE') {
+        into 'META-INF'
+    }
+    from('THIRD-PARTY-NOTICES.md') {
+        into 'META-INF'
+    }
 }
 
 tasks.withType(Test).configureEach {
@@ -83,14 +95,63 @@ tasks.withType(Test).configureEach {
 }
 
 tasks.withType(JavaExec).configureEach {
-    dependsOn shadowJarTest
-    def testJar = tasks.shadowJarTest.archiveFile.get().asFile
-    classpath = files(testJar) + sourceSets.main.runtimeClasspath
+    dependsOn shadowJarTest, testClasses
+    def testJar = tasks.shadowJarTest.getArchiveFile().get().asFile
+    // The run* examples live in the test source set, so its output must be on the classpath too.
+    classpath = files(testJar) +
+            sourceSets.test.output +
+            sourceSets.test.runtimeClasspath
+
+    // The examples demonstrate MODE.ATTACH_API, which requires allowing self-attach
+    // (see JNIILBootstrap's class javadoc).
+    jvmArgs '-Djdk.attach.allowAttachSelf=true'
+    if (JavaVersion.current().isJava9Compatible()) {
+        jvmArgs '--add-opens', 'java.base/jdk.internal.misc=ALL-UNNAMED'
+        jvmArgs '--add-exports', 'java.management/sun.management=ALL-UNNAMED'
+    }
 }
 
 test {
     include '**/*Test.class'
+    // Both suites install JNIIL into the running JVM or exercise the installed framework, so they need
+    // a JVM of their own: leaving them in `test` made the result depend on class execution order (a
+    // bootstrap-installed JVM then serves the remaining tests two copies of the keep-listed classes).
     exclude '**/MonitorTest.class'
+    exclude '**/BootstrapTest.class'
+}
+
+// Run the tests on the JVM that runs Gradle instead of on the Java 8 toolchain.
+//
+// MODE.NATIVE goes through JvmContext, whose native library resolves libinstrument.so from the
+// JAVA_HOME environment variable instead of the running JVM's java.home. A forked test JVM that differs
+// from JAVA_HOME therefore makes Agent_OnAttach fail on Linux ("Native forceLoadAgent failed: -2"),
+// which is what broke every install()-based suite on ubuntu in CI (the matrix JDK is JAVA_HOME, the
+// tests were forked on the Java 8 toolchain). Compilation still uses the toolchain above.
+def testLaunchers = project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService)
+def gradleJvmVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion)
+tasks.withType(Test).configureEach {
+    javaLauncher = testLaunchers.launcherFor {
+        languageVersion = gradleJvmVersion
+    }
+}
+
+// Optional: run the test JVMs on another toolchain, e.g. `./gradlew test -PtestJvm=21`.
+// It exists because JdkAccess has two code paths (sun.misc.Unsafe on 8, jdk.internal.misc.Unsafe on
+// 9+ and up) and the newer one can only be exercised by a newer JVM.
+if (project.hasProperty('testJvm')) {
+    def launcherService = project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService)
+    def requestedVersion = JavaLanguageVersion.of(project.property('testJvm').toString())
+    tasks.withType(Test).configureEach {
+        javaLauncher = launcherService.launcherFor {
+            languageVersion = requestedVersion
+        }
+    }
+}
+
+tasks.register('testUnsafeBridge', Test) {
+    include '**/UnsafeBridgeTest.class'
+    include '**/BootstrapJarFilterTest.class'
+    group = 'verification'
 }
 
 tasks.register('testStandard', Test) {
@@ -154,7 +215,7 @@ tasks.register('testJvmContext', Test) {
 }
 
 tasks.register("testClassInjector", Test) {
-    include '**/ClassInjecotrTest.class'
+    include '**/ClassInjectorTest.class'
     group = 'verification'
 }
 

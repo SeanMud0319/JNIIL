@@ -1,5 +1,11 @@
 package top.nontage.jniil.wrapper;
 
+/**
+ * Null-safe holder for a {@link ClassLoader}.
+ *
+ * <p>Needed because the bootstrap classloader is represented by {@code null}, which makes it awkward to
+ * distinguish "no loader" from "forgot to set one" at call sites.</p>
+ */
 public class ClassLoaderWrapper {
     private final ClassLoader internalLoader;
 
@@ -11,12 +17,23 @@ public class ClassLoaderWrapper {
         return new ClassLoaderWrapper(classLoader);
     }
 
-    public ClassLoader unwarp() {
+    /**
+     * @return the wrapped loader, or {@code null} for the bootstrap classloader
+     */
+    public ClassLoader unwrap() {
         return internalLoader;
     }
 
+    /**
+     * @deprecated misspelling of {@link #unwrap()}; use that instead.
+     */
+    @Deprecated
+    public ClassLoader unwarp() {
+        return unwrap();
+    }
+
     public boolean isBootstrap() {
-        return  internalLoader == null;
+        return internalLoader == null;
     }
 
     @Override

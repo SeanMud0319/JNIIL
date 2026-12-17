@@ -2,7 +2,6 @@ package top.nontage.jniil.shadow;
 
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
-import sun.misc.Unsafe;
 import top.nontage.jniil.shadow.internal.metadata.ShadowContextHolder;
 import top.nontage.jniil.utils.UnsafeUtil;
 
@@ -14,10 +13,15 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.util.function.Supplier;
 
+/**
+ * {@code invokedynamic} bootstrap for rewritten {@code @Shadow} field and method accesses.
+ *
+ * @deprecated part of the deprecated Shadow feature; see {@link top.nontage.jniil.shadow.transformer.ShadowTransformer}.
+ */
+@Deprecated
 public class ShadowBootstrap {
 
     private static final MethodHandles.Lookup IMPL_LOOKUP = UnsafeUtil.IMPL_LOOKUP;
-    private static final Unsafe UNSAFE = UnsafeUtil.unsafe;
 
     public static CallSite bootstrap(
             MethodHandles.Lookup lookup,
@@ -52,8 +56,8 @@ public class ShadowBootstrap {
 
             if (isPut && isMutable) {
                 Field field = targetClass.getDeclaredField(targetName);
-                Object staticFieldBase = isStatic ? UNSAFE.staticFieldBase(field) : null;
-                long fieldOffset = isStatic ? UNSAFE.staticFieldOffset(field) : UNSAFE.objectFieldOffset(field);
+                Object staticFieldBase = isStatic ? UnsafeUtil.staticFieldBase(field) : null;
+                long fieldOffset = isStatic ? UnsafeUtil.staticFieldOffset(field) : UnsafeUtil.objectFieldOffset(field);
                 targetHandle = createUnsafeSetter(fieldType, staticFieldBase, fieldOffset, isStatic);
             } else {
                 targetHandle = isStatic
@@ -87,37 +91,21 @@ public class ShadowBootstrap {
     }
 
     private static MethodHandle createUnsafeSetter(Class<?> fieldType, Object staticFieldBase, long fieldOffset, boolean isStatic) throws NoSuchMethodException, IllegalAccessException {
-        String setterName;
-        Class<?> unsafeParamType = fieldType;
-
-        if (fieldType.isPrimitive()) {
-            String capitalized = capitalize(fieldType.getName());
-            setterName = "put" + capitalized;
-        } else {
-            setterName = "putObject";
-            unsafeParamType = Object.class;
-        }
-
-        MethodHandle unsafeSetter;
+        // UnsafeUtil keeps the writer on the deepest Unsafe available (see JdkAccess), so @Mutable
+        // fields stay writable when the JVM denies sun.misc.Unsafe memory access.
+        MethodHandle unsafeSetter = UnsafeUtil.unsafeSetter(fieldType);
         if (isStatic) {
-            // Unsafe static setter: putX(Object base, long offset, ValueType value)
-            unsafeSetter = IMPL_LOOKUP.findVirtual(Unsafe.class, setterName, MethodType.methodType(void.class, Object.class, long.class, unsafeParamType))
-                    .bindTo(UNSAFE)
-                    .bindTo(staticFieldBase)
-                    .bindTo(fieldOffset); // (ValueType) -> void
+            // (Object base, long offset, ValueType value) -> (ValueType) -> void
+            // insertArguments, not bindTo: an offset is a long and bindTo only accepts a leading
+            // reference parameter, so the old chain threw "no leading reference parameter" for every
+            // static @Mutable field.
+            unsafeSetter = unsafeSetter.bindTo(staticFieldBase);
+            unsafeSetter = MethodHandles.insertArguments(unsafeSetter, 0, fieldOffset);
         } else {
-            // Unsafe instance setter: putX(Object instance, long offset, ValueType value)
-            unsafeSetter = IMPL_LOOKUP.findVirtual(Unsafe.class, setterName, MethodType.methodType(void.class, Object.class, long.class, unsafeParamType))
-                    .bindTo(UNSAFE); // (Object instance, long offset, ValueType value) -> void
-            // Bind offset and permute to match (Instance, Value)
-            unsafeSetter = MethodHandles.insertArguments(unsafeSetter, 1, fieldOffset); // (Object instance, ValueType value) -> void
+            // putX(Object instance, long offset, ValueType value) -> (Object instance, ValueType value) -> void
+            unsafeSetter = MethodHandles.insertArguments(unsafeSetter, 1, fieldOffset);
         }
         return unsafeSetter.asType(MethodType.methodType(void.class, isStatic ? new Class[0] : new Class[]{Object.class}).appendParameterTypes(fieldType));
-    }
-
-    private static String capitalize(String str) {
-        if (str == null || str.isEmpty()) return str;
-        return Character.toUpperCase(str.charAt(0)) + str.substring(1);
     }
 
     public static Object getInstance(String shadowOwner, String targetOwner) {

@@ -1,9 +1,14 @@
 package top.nontage.jniil.injector.functional;
 
+import top.nontage.jniil.exception.ClassRedefinitionException;
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.InsnList;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import top.nontage.jniil.JNIIL;
 import top.nontage.jniil.annotations.*;
@@ -25,29 +30,56 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Injects calls to Java hook methods declared on a {@link FunctionalInjectable}.
+ *
+ * <p>Each hook method is a {@code public static} method with {@code @InjectMethodInfo} and a placement
+ * annotation. The injector rewrites the target method (through ASM) to call the hook with a
+ * {@link MethodInfo} carrying {@code this}, the arguments and any captured locals, then applies what the
+ * hook changed (arguments, locals, return value, cancellation). A hook that needs none of that may take no
+ * parameters instead. The hook class must be visible from the target's class loader.</p>
+ *
+ * <p>Like every injector, a change is applied atomically per hook method: see {@link AbstractMethodInjector}.</p>
+ */
 public class FunctionalInjector extends AbstractMethodInjector {
 
-    private static class CachedClass {
-        final ClassNode node;
-        final byte[] bytecode;
-        final ClassReader reader;
-
-        CachedClass(ClassNode node, byte[] bytecode, ClassReader reader) {
-            this.node = node;
-            this.bytecode = bytecode;
-            this.reader = reader;
-        }
-    }
-
     @Override
-    public void inject(Object... injectable) throws Exception {
+    public void inject(Object... injectable) {
         for (Object i : injectable) this.inject(i);
     }
 
+    /**
+     * Applies every hook method of a {@link FunctionalInjectable}, in the order
+     * {@link Class#getMethods()} returns them. Each hook method is applied (and can fail) on its own:
+     * when one fails, the hook methods applied before it stay applied.
+     *
+     * @param injectableInstance a {@link FunctionalInjectable}
+     * @throws InjectionConfigException          if a hook method is declared incorrectly
+     * @throws InjectionTargetNotFoundException  if a target class, method, anchor or local does not exist
+     * @throws BytecodeVerifyException           if the pre-flight verifier rejects the result
+     * @throws ClassRedefinitionException        if the JVM rejects the result
+     * @throws InjectionException                for any other failure while building the new bytecode
+     * @throws IllegalArgumentException          if {@code injectableInstance} is {@code null} or not a
+     *                                           {@link FunctionalInjectable}
+     */
     @Override
-    public void inject(Object injectableInstance) throws Exception {
+    public void inject(Object injectableInstance) {
+        try {
+            injectFunctional(injectableInstance);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Exception e) {
+            throw translate("Functional injection of " + injectableInstance.getClass().getName(), e);
+        }
+    }
+
+    private void injectFunctional(Object injectableInstance) throws Exception {
+        if (injectableInstance == null) {
+            throw new IllegalArgumentException("Injectable cannot be null");
+        }
         if (!(injectableInstance instanceof FunctionalInjectable)) {
-            throw new InjectionException("Class: " + injectableInstance.getClass().getName() + " needs to implement FunctionalInjectable");
+            throw new IllegalArgumentException("Class " + injectableInstance.getClass().getName()
+                    + " must implement FunctionalInjectable to be used with FunctionalInjector");
         }
 
         FunctionalInjectable funInjectable = (FunctionalInjectable) injectableInstance;
@@ -57,101 +89,98 @@ public class FunctionalInjector extends AbstractMethodInjector {
             checkMethod(method);
 
             TargetInfo info = extractTargetInfo(funInjectable, method);
-            ClassLoader loader = getTargetLoader(info).unwarp();
-            Class<?> targetClass = Class.forName(info.typeName, true, loader);
+            ClassLoader loader = getTargetLoader(info).unwrap();
+            // false: resolving a target must not run its static initializer before we instrument it.
+            Class<?> targetClass = Class.forName(info.typeName, false, loader);
 
-            if (JNIIL.isFunctionalVerifyToggle()) {
-                isClassLoaderCompatible(injectableInstance.getClass(), targetClass);
-            }
-
-            if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
-                byte[] modified = new LocalVariableTableFiller().fillLocalVariableNames(Class.forName(info.typeName), false);
-                if (modified != null && modified.length > 0) {
-                    InjectionCacheProxy.put(targetClass.getName(), modified);
-                }
-            }
-
-            CachedClass cached = getCachedClass(info.typeName, targetClass);
-            ClassNode cn = cached.node;
-            ClassReader cr = cached.reader;
-            byte[] baseBytecode = cached.bytecode;
-
-            MethodNode targetMethod = findTargetMethod(cn, info);
-
-            if (targetMethod == null) {
-                throw new NoSuchMethodException(info.methodName + " in " + info.typeName);
-            }
-
-            InjectionPointResolver resolver = new InjectionPointResolver(targetMethod, method);
-            Capture capture = method.getAnnotation(Capture.class);
-            String[] localsToCapture = capture != null ? capture.value() : new String[0];
-
-            if (localsToCapture.length > 0 && resolver.getType() != InjectionPointResolver.InjectionType.AT_OPCODE) {
-                if (resolver.getType() == InjectionPointResolver.InjectionType.OVERWRITE) {
-                    throw new IllegalStateException(String.format(
-                            "Injection error in method %s: Cannot capture local variable names using @Capture when using @Overwrite, " +
-                                    "because the entire method body is being cleared and local variable tables will be invalidated.",
-                            targetMethod.name
-                    ));
+            // Hold the class lock from reading the base bytecode until the new bytecode is applied, so a
+            // concurrent injection into the same class cannot start from the same base and erase this one.
+            synchronized (InjectionCacheProxy.lockFor(targetClass)) {
+                if (JNIIL.isFunctionalVerifyToggle()) {
+                    isClassLoaderCompatible(injectableInstance.getClass(), targetClass);
                 }
 
-                List<String> nameCaptures = new ArrayList<>();
-                for (String s : localsToCapture) {
-                    if (!s.startsWith("=")) {
-                        nameCaptures.add(s);
+                CachedClass cached = getCachedClass(info.typeName, targetClass);
+                // What the class really has now: recorded for reverts, and restored if anything fails.
+                byte[] currentBytecode = cached.bytecode;
+                if (method.isAnnotationPresent(FillLocalVariableTable.class)) {
+                    // The filled table is part of this injection: build on it, but publish it only
+                    // together with the injection itself (through apply below).
+                    cached = parse(new LocalVariableTableFiller()
+                            .fillLocalVariableNames(currentBytecode, info.typeName, false));
+                }
+                ClassNode cn = cached.node;
+                ClassReader cr = cached.reader;
+                byte[] baseBytecode = cached.bytecode;
+
+                MethodNode targetMethod = findTargetMethod(cn, info);
+
+                if (targetMethod == null) {
+                    throw new InjectionTargetNotFoundException("Method " + info.methodName + " with parameters "
+                            + java.util.Arrays.toString(info.methodParams) + " not found in " + info.typeName);
+                }
+
+                InjectionPointResolver resolver = new InjectionPointResolver(targetMethod, method);
+                Capture capture = method.getAnnotation(Capture.class);
+                String[] localsToCapture = capture != null ? capture.value() : new String[0];
+
+                if (localsToCapture.length > 0 && resolver.getType() != InjectionPointResolver.InjectionType.AT_OPCODE) {
+                    if (resolver.getType() == InjectionPointResolver.InjectionType.OVERWRITE) {
+                        throw new InjectionConfigException(String.format(
+                                "Injection error in method %s: Cannot capture local variable names using @Capture when using @Overwrite, " +
+                                        "because the entire method body is being cleared and local variable tables will be invalidated.",
+                                targetMethod.name
+                        ));
+                    }
+
+                    List<String> nameCaptures = new ArrayList<>();
+                    for (String s : localsToCapture) {
+                        if (!s.startsWith("=")) {
+                            nameCaptures.add(s);
+                        }
+                    }
+                    if (!nameCaptures.isEmpty()) {
+                        new LocalVariableValidator(targetMethod).validate(
+                                nameCaptures.toArray(new String[0]),
+                                resolver.getInjectionLine(),
+                                resolver.isShiftAfter()
+                        );
                     }
                 }
-                if (!nameCaptures.isEmpty()) {
-                    new LocalVariableValidator(targetMethod).validate(
-                            nameCaptures.toArray(new String[0]),
-                            resolver.getInjectionLine(),
-                            resolver.isShiftAfter()
-                    );
+
+                MethodInfoCodeGenerator generator = new MethodInfoCodeGenerator(
+                        method, cn, targetMethod, Modifier.isStatic(targetMethod.access), localsToCapture,
+                        resolver.getType() == InjectionPointResolver.InjectionType.OVERWRITE
+                );
+
+                if (resolver.getType() == InjectionPointResolver.InjectionType.INVOKE_REDIRECT) {
+                    MethodInsnNode anchor = resolver.resolveInvokeRedirectAnchor();
+                    InsnList injectedCode = generator.generateInvokeRedirectCode(anchor, method);
+                    resolver.replaceInvokeRedirectAnchor(anchor, injectedCode);
+                } else if (resolver.getType() == InjectionPointResolver.InjectionType.AFTER) {
+                    // @After must run on every exit path, not only on the last return instruction.
+                    List<AbstractInsnNode> returnAnchors = resolver.resolveReturnAnchors();
+                    for (AbstractInsnNode returnAnchor : returnAnchors) {
+                        targetMethod.instructions.insertBefore(returnAnchor, generator.generateForReturn());
+                    }
+                } else {
+                    InsnList injectedCode = generator.generate();
+                    resolver.inject(injectedCode);
                 }
+
+                byte[] finalBytecode = generateBytecode(cn, cr, info.typeName, baseBytecode, targetClass.getClassLoader());
+
+                if (JNIIL.isMethodOutputEnabled()) {
+                    String relativePath = info.typeName.replace('.', File.separatorChar) + ".class";
+                    InjectionUtil.dumpClass(finalBytecode, new File(JNIIL.getMethodOutputDir(), relativePath).getAbsolutePath());
+                }
+
+                apply(targetClass, finalBytecode, currentBytecode);
+                injectedClasses.add(info.typeName);
+                InjectionCacheProxy.put(targetClass, finalBytecode);
             }
 
-            InsnList injectedCode = new MethodInfoCodeGenerator(
-                    method, targetMethod, Modifier.isStatic(targetMethod.access), localsToCapture, resolver.getType() == InjectionPointResolver.InjectionType.OVERWRITE
-            ).generate();
-
-            resolver.inject(injectedCode);
-
-            byte[] finalBytecode = generateBytecode(cn, cr, info.typeName, baseBytecode, targetClass.getClassLoader());
-            apply(targetClass, finalBytecode, baseBytecode);
-            injectedClasses.add(info.typeName);
-            InjectionCacheProxy.put(info.typeName, finalBytecode);
-            InjectionCacheProxy.put(info.typeName, cn);
-
-            if (JNIIL.isMethodOutputEnabled()) {
-                String relativePath = info.typeName.replace('.', File.separatorChar) + ".class";
-                InjectionUtil.dumpClass(finalBytecode, new File(JNIIL.getMethodOutputDir(), relativePath).getAbsolutePath());
-            }
         }
-    }
-
-    private CachedClass getCachedClass(String typeName, Class<?> targetClass) throws Exception {
-        ClassNode cachedNode = InjectionCacheProxy.getNode(typeName);
-        byte[] cachedBytecode = InjectionCacheProxy.contains(typeName) ? InjectionCacheProxy.get(targetClass) : null;
-
-        if (cachedNode == null && cachedBytecode != null) {
-            ClassReader cr = new ClassReader(cachedBytecode);
-            ClassNode cn = new ClassNode();
-            cr.accept(cn, ClassReader.EXPAND_FRAMES);
-            InjectionCacheProxy.put(typeName, cn);
-            return new CachedClass(cn, cachedBytecode, cr);
-        }
-
-        if (cachedNode != null && cachedBytecode != null) {
-            ClassReader reader = new ClassReader(cachedBytecode);
-            return new CachedClass(cachedNode, cachedBytecode, reader);
-        }
-
-        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(typeName);
-        ClassReader cr = new ClassReader(originalBytecode);
-        ClassNode cn = new ClassNode();
-        cr.accept(cn, ClassReader.EXPAND_FRAMES);
-
-        return new CachedClass(cn, originalBytecode, cr);
     }
 
     private byte[] generateBytecode(ClassNode cn, ClassReader cr, String typeName, byte[] originalBytecode, ClassLoader targetLoader) throws BytecodeVerifyException {
@@ -177,8 +206,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
             }
         };
 
-        cn.accept(cw);
-        byte[] finalBytecode = cw.toByteArray();
+        byte[] finalBytecode = assemble(cn, cw, typeName);
 
         if (JNIIL.isBytecodeVerifying()) {
             BytecodeVerifier.verify(typeName, originalBytecode, finalBytecode);
@@ -191,13 +219,14 @@ public class FunctionalInjector extends AbstractMethodInjector {
         for (MethodNode mn : cn.methods) {
             if (!mn.name.equals(info.methodName)) continue;
 
+            String currentParams = mn.desc.substring(0, mn.desc.indexOf(')') + 1);
+
             if (info.methodParams.length > 0) {
-                String currentParams = mn.desc.substring(0, mn.desc.indexOf(')') + 1);
                 String expectedParams = InjectionUtil.getMethodDescriptor(info.methodParams, "V");
                 expectedParams = expectedParams.substring(0, expectedParams.indexOf(')') + 1);
                 if (currentParams.equals(expectedParams)) return mn;
             } else {
-                return mn;
+                if (currentParams.equals("()")) return mn;
             }
         }
         return null;
@@ -209,18 +238,25 @@ public class FunctionalInjector extends AbstractMethodInjector {
                 method.isAnnotationPresent(Before.class) ||
                 method.isAnnotationPresent(At.class) ||
                 method.isAnnotationPresent(Overwrite.class) ||
-                method.isAnnotationPresent(ReplaceCall.class);
+                method.isAnnotationPresent(InvokeRedirect.class);
     }
 
     private void checkMethod(Method method) {
         if (!Modifier.isPublic(method.getModifiers())) {
-            throw new IllegalStateException("Injection method must be public: " + method.getName());
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName() + " must be public");
         }
         if (!Modifier.isStatic(method.getModifiers())) {
-            throw new IllegalStateException("Injection method must be static: " + method.getName());
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName() + " must be static");
         }
         if (method.getReturnType() != void.class) {
-            throw new IllegalStateException("Injection method return type must be void: " + method.getName());
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName() + " must return void");
+        }
+        // @InvokeRedirect hooks are checked against InvokeRedirectInfo when their code is generated.
+        Class<?>[] params = method.getParameterTypes();
+        if (!method.isAnnotationPresent(InvokeRedirect.class)
+                && !(params.length == 0 || (params.length == 1 && params[0] == MethodInfo.class))) {
+            throw new InjectionConfigException("Hook method " + method.getDeclaringClass().getName() + "#" + method.getName()
+                    + " must take no parameters or a single MethodInfo. Found: " + java.util.Arrays.toString(params));
         }
     }
 
@@ -232,7 +268,7 @@ public class FunctionalInjector extends AbstractMethodInjector {
         try {
             Class.forName(injectableClass.getName(), false, targetLoader);
         } catch (ClassNotFoundException e) {
-            throw new InjectionException(
+            throw new InjectionConfigException(
                     "\n[JNIIL-CLASSLOADER-ISOLATION] ClassLoader isolation conflict detected!\n" +
                             "═══════════════════════════════════════════════════════════════════════\n" +
                             "  Injectable class: " + injectableClass.getName() + "\n" +

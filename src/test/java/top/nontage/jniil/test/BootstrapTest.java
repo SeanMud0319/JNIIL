@@ -1,6 +1,7 @@
 package top.nontage.jniil.test;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.platform.launcher.Launcher;
 import org.junit.platform.launcher.LauncherDiscoveryRequest;
 import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
@@ -9,12 +10,19 @@ import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 import org.junit.platform.launcher.listeners.TestExecutionSummary;
 import top.nontage.jniil.agent.JNIILBootstrap;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
 
+/**
+ * Runs the monitor suite through a nested JUnit launcher, because {@code MonitorTest} cannot be part of
+ * the regular {@code test} task (it needs the framework installed before its first use).
+ */
 public class BootstrapTest {
 
     @Test
+    @Timeout(120)
     void install() {
         JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);
 
@@ -38,6 +46,14 @@ public class BootstrapTest {
             failure.getException().printStackTrace();
         });
 
-        assertEquals(0, summary.getTestsFailedCount(), "MonitorTest 有測試失敗");
+        // Also require that the suite was actually discovered: a selector that finds nothing used to
+        // report 0 failures and pass silently.
+        assertAll(
+                () -> assertTrue(summary.getTestsFoundCount() > 0,
+                        "MonitorTest must be discovered by the nested launcher"),
+                () -> assertEquals(0, summary.getTestsFailedCount(), "MonitorTest 有測試失敗"),
+                () -> assertEquals(summary.getTestsFoundCount(), summary.getTestsSucceededCount(),
+                        "every discovered MonitorTest test must run and succeed")
+        );
     }
 }

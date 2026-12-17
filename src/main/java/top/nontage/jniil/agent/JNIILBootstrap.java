@@ -1,10 +1,10 @@
 package top.nontage.jniil.agent;
 
-import sun.misc.Unsafe;
 import top.nontage.jniil.JNIIL;
-import top.nontage.jniil.transformer.UnsafeTransformer;
+import top.nontage.jniil.exception.BootstrapException;
 import top.nontage.jniil.utils.DebugUtil;
 import top.nontage.jniil.utils.InjectionUtil;
+import top.nontage.jniil.utils.JdkAccess;
 import top.nontage.jniil.utils.UnsafeUtil;
 import top.nontage.jvmcontext.JvmContext;
 
@@ -12,13 +12,13 @@ import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.instrument.Instrumentation;
-import java.lang.instrument.UnmodifiableClassException;
 import java.lang.management.ManagementFactory;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -32,20 +32,20 @@ import java.util.zip.ZipOutputStream;
  *
  * <h3>Requirements &amp; JVM Compatibility</h3>
  * <ul>
- *   <li><b>Java 8 (JDK only)</b> — Requires <code>tools.jar</code> to be present.
+ *   <li><b>Java 8 (JDK only)</b> -Requires <code>tools.jar</code> to be present.
  *       If running under a JRE, this class will attempt to load <code>../lib/tools.jar</code>
  *       manually. Actual availability depends on whether the runtime distribution includes it.
  *   </li>
  *
- *   <li><b>Java 9+</b> — Requires the JVM to provide the <code>jdk.attach</code> module.
+ *   <li><b>Java 9+</b> -Requires the JVM to provide the <code>jdk.attach</code> module.
  *       Most full JDK distributions include it; minimal or stripped-down runtimes do not.
  *   </li>
  *
- *   <li><b>Java 9+</b> — Self-attach requires the following system property:
+ *   <li><b>Java 9+</b> -Self-attach requires the following system property:
  *       <pre>-Djdk.attach.allowAttachSelf=true</pre>
  *   </li>
  *
- *   <li><b>Java 9+</b> — Some JVMs also require opening internal modules:
+ *   <li><b>Java 9+</b> -Some JVMs also require opening internal modules:
  *       <pre>
  *       --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
  *       --add-opens java.base/sun.management=ALL-UNNAMED
@@ -55,10 +55,14 @@ import java.util.zip.ZipOutputStream;
  *    <pre>
  *        -XX:+EnableDynamicAgentLoading
  *        -Djdk.attach.allowAttachSelf=true
- *        --enable-native-access=ALL-UNNAMED
  *        --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
  *        --add-exports java.management/sun.management=ALL-UNNAMED
  *   </pre>
+ *   </li>
+ *   <li><b>Not needed on Java 24+</b>: {@code --enable-native-access} and
+ *       {@code --sun-misc-unsafe-memory-access} have programmatic equivalents that
+ *       {@code install()} applies itself (see {@code JdkAccess}); the only exception is a JVM that
+ *       denies native access for a module JNIIL cannot reach.
  *   </li>
  * </ul>
  *
@@ -74,7 +78,7 @@ import java.util.zip.ZipOutputStream;
  *       <li>{@code -Djdk.attach.allowAttachSelf=true}</li>
  *       <li>{@code --add-opens} or {@code --add-exports} flags</li>
  *       <li>{@code -XX:+EnableDynamicAgentLoading}</li>
- *       <li>{@code --enable-native-access=ALL-UNNAMED}</li>
+ *       <li>{@code --enable-native-access=ALL-UNNAMED} (granted programmatically)</li>
  *       <li>{@code tools.jar} (Java 8)</li>
  *     </ul>
  *   </li>
@@ -88,12 +92,12 @@ import java.util.zip.ZipOutputStream;
  *
  * <h3>Platform Notes</h3>
  * <ul>
- *   <li><b>Linux</b> — Attaching to the current process may be blocked by kernel security
+ *   <li><b>Linux</b> -Attaching to the current process may be blocked by kernel security
  *       restrictions. If attachment fails with <code>IOException</code>, ensure that
  *       <code>/proc/sys/kernel/yama/ptrace_scope</code> is set to <code>0</code>.
  *   </li>
  *
- *   <li><b>macOS</b> — SIP (System Integrity Protection) may interfere with attaching in
+ *   <li><b>macOS</b> -SIP (System Integrity Protection) may interfere with attaching in
  *       restricted environments such as system Java installations or sandboxed processes.
  *   </li>
  * </ul>
@@ -111,27 +115,66 @@ import java.util.zip.ZipOutputStream;
  */
 public class JNIILBootstrap {
 
+    /** How {@code install()} obtains the JVM's {@link Instrumentation}. */
     public enum MODE {
+        /**
+         * Self-attach through the Attach API ({@code jdk.attach} / {@code tools.jar}); needs
+         * {@code -Djdk.attach.allowAttachSelf=true} on Java 9+. See the class documentation.
+         */
         ATTACH_API,
         /**
-         * I recommend use native mode, see at "<a href="https://github.com/SeanMud0319/JvmContext"></a>"
+         * Through the bundled <a href="https://github.com/SeanMud0319/JvmContext">JvmContext</a> native
+         * library (recommended; no start-up flags). Natives are shipped for Windows x86-64 and Linux
+         * x86-64 only.
          */
         NATIVE
     }
 
     private static volatile Instrumentation instrumentation;
 
-    // Default install method.
+    /**
+     * Kept alive on purpose: the bootstrap classloader reads classes out of this jar lazily, so it must
+     * not be garbage collected (and closed) while the JVM is running.
+     */
+    private static JarFile bootstrapJarFile;
+
+    /**
+     * Installs JNIIL into the running JVM; see {@link #install(MODE, boolean)}.
+     *
+     * @throws BootstrapException if JNIIL cannot be installed
+     */
     public static void install(MODE mode) {
         install(mode, false);
     }
 
-    // Install without unsafe warning (Only for Java23+)
+    /**
+     * Installs JNIIL into the running JVM: obtains {@link Instrumentation}, appends the filtered JNIIL
+     * jar to the bootstrap class path, and defines the core classes there.
+     *
+     * <p>Call it first, from a class that does not itself reference JNIIL's core classes (see
+     * {@code JNIILPokaYoke}). Calling it again after a successful install is a no-op; after a failed
+     * install it can be called again.</p>
+     *
+     * @param mode          how to obtain {@link Instrumentation}
+     * @param hiddenWarning suppress the "A Java agent has been loaded dynamically" warning (Java 21+)
+     * @throws BootstrapException if no {@link Instrumentation} can be obtained, the JNIIL jar cannot be
+     *                            located, the bootstrap jar cannot be built, or a core class was already
+     *                            loaded by the wrong classloader
+     */
     public static void install(MODE mode, boolean hiddenWarning) {
         install(mode, hiddenWarning, false);
     }
 
-    // Install and bypass Unsafe restriction (Only for Java23+)
+    /**
+     * @param forceEnableUnsafe <b>ignored, kept for binary compatibility.</b> JNIIL no longer patches
+     *                          {@code sun.misc.Unsafe}: it uses {@code jdk.internal.misc.Unsafe} on
+     *                          Java 9+ (see {@code JdkAccess}), which the JDK 23+
+     *                          {@code --sun-misc-unsafe-memory-access} restriction does not cover.
+     *                          Prefer {@link #install(MODE, boolean)}.
+     * @deprecated use {@link #install(MODE, boolean)}; this overload stays so existing callers keep
+     * compiling and the ignored argument cannot break them.
+     */
+    @Deprecated
     public static void install(MODE mode, boolean hiddenWarning, boolean forceEnableUnsafe) {
         if (instrumentation != null) return;
 
@@ -153,34 +196,46 @@ public class JNIILBootstrap {
             });
         }
 
-        synchronized (JNIILBootstrap.class) {
-            if (instrumentation != null) return;
-            switch (mode) {
-                case ATTACH_API:
-                    attachSelf();
-                    break;
-                case NATIVE:
-                    instrumentation = JvmContext.getInstrumentation();
-                    break;
-            }
-        }
-
         try {
-            Class<?> clazz = Class.forName("top.nontage.jniil.JNIIL", false, null);
-            if (clazz.getClassLoader() != null) {
-                throw new IllegalStateException(
-                        "\n[JNIIL] FATAL: JNIIL class was loaded by AppClassLoader, but it must be in Bootstrap ClassLoader.\n" +
-                                "Cause: A JNIIL class was referenced before JNIILBootstrap.install() was called.\n" +
-                                "Solution: Move JNIILBootstrap.install() to the very first line of your main() method.\n" +
-                                "Example:\n" +
-                                "  public static void main(String[] args) throws Exception {\n" +
-                                "      JNIILBootstrap.install(JNIILBootstrap.MODE.NATIVE);  // ← FIRST!\n" +
-                                "      // ... your code ...\n" +
-                                "  }\n"
-                );
+            /*
+             * Native access (JEP 472) must be granted before any native library is loaded, and both
+             * MODE.NATIVE and the bundled native library load inside the block below. On Java 24+ this
+             * replaces --enable-native-access=ALL-UNNAMED, so no start-up flag is required anymore.
+             *
+             * CRITICAL: this runs before the bootstrap jar is appended, so it must not touch a class
+             * that is kept in the filtered bootstrap jar (UnsafeUtil, JNIIL, monitor, ...): loading one
+             * of those in the application class loader now would make its private nested types resolve
+             * from the bootstrap loader after the append, which fails with
+             * "IllegalAccessError: failed to access class UnsafeUtil$FieldKey". JdkAccess is the only
+             * exception: it is self-contained, and the bridge it defines is a bootstrap class, so the
+             * copy created later by the bootstrap loader reuses it.
+             */
+            JdkAccess.prepareNativeAccess(JNIILBootstrap.class);
+
+            synchronized (JNIILBootstrap.class) {
+                if (instrumentation != null) return;
+                switch (mode) {
+                    case ATTACH_API:
+                        attachSelf();
+                        break;
+                    case NATIVE:
+                        instrumentation = getInstrumentationNatively();
+                        break;
+                }
             }
-            return;
-        } catch (ClassNotFoundException ignored) {
+
+            try {
+                /*
+                 * Bootstrap-only lookup: succeeds exactly when JNIIL is already defined in the bootstrap
+                 * classloader, i.e. install() already ran (possibly from an agent entry point).
+                 *
+                 * If a JNIIL class had been loaded by a child classloader instead, this lookup throws
+                 * ClassNotFoundException and the install path below runs - and JNIILPokaYoke then reports
+                 * the "core class in the wrong classloader" problem with full context.
+                 */
+                Class.forName("top.nontage.jniil.JNIIL", false, null);
+                return;
+            } catch (ClassNotFoundException ignored) {
             try {
 
                 /*
@@ -189,76 +244,86 @@ public class JNIILBootstrap {
                  * Keep this block minimal and avoid referencing external libraries.
                  */
                 File jar = LibraryJarFinder.getLibraryJar();
-                BootstrapJarBuilder.deleteTempJar("jniil-bootstrap-filtered");
+                BootstrapJarBuilder.cleanupTempJars();
                 File filtered = BootstrapJarBuilder.createFilteredBootstrapJar(jar);
-                instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(filtered));
-
-                /*
-                 * OpenJDK Unsafe memory-access restrictions (JEP 471 / JEP 498):
-                 * - JDK 23: default ALLOW, no warnings
-                 * - JDK 24-28: default WARN, warns once then allows
-                 * - Future: may become DENY (breaks all Unsafe-dependent tools)
-                 *
-                 * If hiddenWarning is true, patch Unsafe.beforeMemoryAccessSlow() to bypass.
-                 * forceEnableUnsafe controls the patch behavior:
-                 *   true  -> unconditional RETURN (bypass ALL checks)
-                 *   false -> return unless OPTION == DENY (only bypass WARN/DEBUG)
-                 *
-                 * @see <a href="https://openjdk.org/jeps/471">JEP 471</a>
-                 * @see <a href="https://openjdk.org/jeps/498">JEP 498</a>
-                 * 2026/8/18
-                 */
-                if (version >= 23 && (hiddenWarning || forceEnableUnsafe)) {
-                    try {
-                        instrumentation.addTransformer(new UnsafeTransformer(hiddenWarning, forceEnableUnsafe));
-                        instrumentation.retransformClasses(Unsafe.class);
-                    } catch (UnmodifiableClassException e) {
-                        throw new RuntimeException(e);
-                    }
-                }
+                // The JVM keeps the jar open for the lifetime of the process: hold a reference so it is
+                // not finalized (and closed) while classes are still being loaded from it.
+                bootstrapJarFile = new JarFile(filtered);
+                instrumentation.appendToBootstrapClassLoaderSearch(bootstrapJarFile);
 
                 byte[] a = InjectionUtil.getClassBytes("top.nontage.jniil.JNIIL");
                 byte[] b = InjectionUtil.getClassBytes("top.nontage.jniil.JNIIL$InjectionOutputConfig");
                 byte[] c = InjectionUtil.getClassBytes("top.nontage.jniil.injector.functional.MethodInfo");
                 byte[] d = InjectionUtil.getClassBytes("top.nontage.jniil.injector.insn.InsnContext");
+                byte[] e = InjectionUtil.getClassBytes("top.nontage.jniil.injector.functional.InvokeRedirectInfo");
                 UnsafeUtil.defineClass("top.nontage.jniil.JNIIL", null, a);
                 UnsafeUtil.defineClass("top.nontage.jniil.JNIIL$InjectionOutputConfig", null, b);
                 UnsafeUtil.defineClass("top.nontage.jniil.injector.functional.MethodInfo", null, c);
                 UnsafeUtil.defineClass("top.nontage.jniil.injector.insn.InsnContext", null, d);
+                UnsafeUtil.defineClass("top.nontage.jniil.injector.functional.InvokeRedirectInfo", null, e);
 
 
                 // verifyAndInitialize will call Accessor#init so we need setInstrumentation after finish append bootstrap
                 // loader before call verify.
                 JNIIL.setInstrumentation(instrumentation);
                 JNIILPokaYoke.verifyAndInitialize(instrumentation);
-
-                // Set back System.err
-                if (origErr != null) {
-                    System.setErr(origErr);
-                }
             } catch (Throwable throwable) {
-                if (origErr != null) {
-                    System.setErr(origErr);
-                }
+                // Reset the "already installed" flag: it was set before the bootstrap work ran, so
+                // without this a failed attempt would make every later install() a silent no-op and
+                // leave the JVM without the JNIIL core classes.
+                instrumentation = null;
 
-                if (DebugUtil.getJavaVersion() >= 23 && !forceEnableUnsafe) {
-                    throw new IllegalStateException(
-                            "Unsafe may be disabled by JVM flag --sun-misc-unsafe-memory-access=deny " +
-                                    "or JDK default restrictions. Try: JNIILBootstrap.install(MODE.NATIVE, true, true)",
-                            throwable
-                    );
-                }
-                throw new IllegalStateException("Unexpected error during Unsafe initialization", throwable);
+                // Report what actually failed: this block covers jar lookup, class definition and the
+                // poke-yoke checks, so blaming Unsafe unconditionally (as before) sent users in the
+                // wrong direction.
+                String message = "[JNIIL] install() failed: " + throwable;
+                throw new BootstrapException(message, throwable);
+            }
+            }
+        } finally {
+            // Every exit path restores the real stderr: earlier versions leaked the filtered stream when
+            // install() returned early or threw before reaching the restore.
+            if (origErr != null) {
+                System.setErr(origErr);
             }
         }
     }
 
-    // This is for agent
+    /**
+     * Entry point for the generated self-attach agent ({@code agentmain}); not meant to be called by
+     * applications.
+     */
     public static void setInstrumentation(Instrumentation instrumentation) {
         JNIILBootstrap.instrumentation = instrumentation;
     }
 
-    // Its work on my machine java 8 ~ 26 :)
+    /**
+     * Obtains {@link Instrumentation} through the bundled JvmContext native library.
+     *
+     * <p>The published JvmContext build currently ships native libraries for Windows x86-64 and
+     * Linux x86-64 only; on any other platform (macOS, ARM, Alpine, ...) this reports a clear message
+     * instead of an opaque {@code UnsatisfiedLinkError}. Use {@link MODE#ATTACH_API} there, or build
+     * jvm-context with a native library for that platform.</p>
+     */
+    private static Instrumentation getInstrumentationNatively() {
+        final Instrumentation obtained;
+        try {
+            obtained = JvmContext.getInstrumentation();
+        } catch (Throwable t) {
+            throw new BootstrapException("MODE.NATIVE is not available on this platform ("
+                    + System.getProperty("os.name") + " / " + System.getProperty("os.arch") + "). "
+                    + "The bundled JvmContext natives cover Windows x86-64 and Linux x86-64 only. "
+                    + "Use MODE.ATTACH_API, or build jvm-context with a native library for this platform.", t);
+        }
+        if (obtained == null) {
+            throw new BootstrapException("JvmContext returned no Instrumentation for this JVM ("
+                    + System.getProperty("os.name") + " / " + System.getProperty("os.arch") + "). "
+                    + "Use MODE.ATTACH_API instead.");
+        }
+        return obtained;
+    }
+
+    // Resolves the Attach API class across the supported Java versions (8 through 26).
     private static Class<?> getVirtualMachineClass() {
 
         // First try: already available
@@ -282,7 +347,7 @@ public class JNIILBootstrap {
         } catch (Throwable ignored) {
         }
 
-        // Java 9+: Module System (fuck you)
+        // Java 9+: module system
         try {
             Class<?> moduleLayerClass = Class.forName("java.lang.ModuleLayer");
             Object bootLayer = moduleLayerClass.getMethod("boot").invoke(null);
@@ -301,31 +366,52 @@ public class JNIILBootstrap {
         } catch (Throwable ignored) {
         }
 
-        throw new IllegalStateException("VirtualMachine not available");
+        throw new BootstrapException("VirtualMachine not available");
     }
 
-    // attach api is gay
     private static void attachSelf() {
+        Path jarPath = null;
+        Object vm = null;
+        Class<?> vmClass;
         try {
             byte[] agentBytes = generateTempAgent();
-            Path jarPath = createAgentJar(agentBytes);
+            jarPath = createAgentJar(agentBytes);
             String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
-            Class<?> vmClass = getVirtualMachineClass();
-            Object vm = vmClass.getMethod("attach", String.class).invoke(null, pid);
+            vmClass = getVirtualMachineClass();
+            vm = vmClass.getMethod("attach", String.class).invoke(null, pid);
             vmClass.getMethod("loadAgent", String.class).invoke(vm, jarPath.toAbsolutePath().toString());
-            vmClass.getMethod("detach").invoke(vm);
-            int wait = 0;
-            while (instrumentation == null && wait < 2000) {
-                Thread.sleep(1);
-                wait++;
+
+            // Wait for agentmain -> setInstrumentation(), with a real deadline instead of a loop count.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (instrumentation == null && System.nanoTime() < deadline) {
+                Thread.sleep(10);
             }
 
             if (instrumentation == null) {
-                throw new IllegalStateException("agentmain did not provide instrumentation");
+                throw new BootstrapException("agentmain did not provide instrumentation within 10s");
             }
-
+        } catch (BootstrapException e) {
+            throw e;
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new BootstrapException("Self-attach through the Attach API failed: " + e, e);
+        } finally {
+            if (vm != null) {
+                try {
+                    vmClass = vm.getClass();
+                    vmClass.getMethod("detach").invoke(vm);
+                } catch (Exception ignored) {
+                    // detaching is best effort; the instrumentation (if obtained) is already valid
+                }
+            }
+            if (jarPath != null) {
+                File agentJar = jarPath.toFile();
+                agentJar.deleteOnExit();
+                // The JVM may still hold the jar open (especially on Windows), so a failure here is
+                // expected and harmless; deleteOnExit() takes care of it at shutdown.
+                if (!agentJar.delete()) {
+                    agentJar.deleteOnExit();
+                }
+            }
         }
     }
 

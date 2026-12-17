@@ -1,5 +1,7 @@
 package top.nontage.jniil.shadow.internal.scan;
 
+import top.nontage.jniil.exception.InjectionTargetNotFoundException;
+import top.nontage.jniil.exception.InjectionConfigException;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
@@ -21,6 +23,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
+/**
+ * Reads the {@code @Shadow} metadata of a shadow class.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class ShadowMetadataCollector {
 
     private final ShadowContext context;
@@ -43,7 +50,7 @@ public class ShadowMetadataCollector {
                 boolean isViewOnly = findAnnotation(field.visibleAnnotations, ViewOnly.class) != null;
 
                 if (isMutable && isViewOnly) {
-                    throw new IllegalStateException("Field '" + field.name + "' in shadow class '" + owner.replace('/', '.') +
+                    throw new InjectionConfigException("Field '" + field.name + "' in shadow class '" + owner.replace('/', '.') +
                             "' cannot be marked with both @Mutable and @ViewOnly.");
                 }
 
@@ -78,7 +85,7 @@ public class ShadowMetadataCollector {
 
         String owner = extractAnnotationString(an, "value", "className");
         if (owner == null) {
-            throw new IllegalStateException(
+            throw new InjectionConfigException(
                     "@ShadowOf on class " + node.name + " must specify value or className"
             );
         }
@@ -97,7 +104,7 @@ public class ShadowMetadataCollector {
         if (target != null) return target;
         if (classTarget != null) return classTarget;
 
-        throw new IllegalStateException(
+        throw new InjectionConfigException(
                 "@" + Shadow.class.getSimpleName() + " on " + kind + " " + member +
                         " in class " + owner +
                         " has no target (no @Shadow value/className and no @ShadowOf on class)"
@@ -153,12 +160,12 @@ public class ShadowMetadataCollector {
             Type actualType = Type.getType(field.getType());
 
             if (!actualType.equals(expectedType)) {
-                throw new NoSuchFieldError("Field type mismatch for '" + fieldName + "'. Expected " + expectedType.getClassName() + " but found " + actualType.getClassName());
+                throw new InjectionTargetNotFoundException("Field type mismatch for '" + fieldName + "'. Expected " + expectedType.getClassName() + " but found " + actualType.getClassName());
             }
         } catch (ClassNotFoundException e) {
-            throw new IllegalStateException("Shadow target class not found: " + targetOwner.replace('/', '.') + " for shadow field " + fieldName + " in " + shadowOwner, e);
+            throw new InjectionTargetNotFoundException("Shadow target class not found: " + targetOwner.replace('/', '.') + " for shadow field " + fieldName + " in " + shadowOwner, e);
         } catch (NoSuchFieldException e) {
-            throw new IllegalStateException("Shadow target field not found: " + fieldName + " in class " + targetOwner.replace('/', '.') + " for shadow in " + shadowOwner, e);
+            throw new InjectionTargetNotFoundException("Shadow target field not found: " + fieldName + " in class " + targetOwner.replace('/', '.') + " for shadow in " + shadowOwner, e);
         }
     }
 
@@ -172,7 +179,8 @@ public class ShadowMetadataCollector {
                         try {
                             return classFromType(t, loader);
                         } catch (ClassNotFoundException e) {
-                            throw new RuntimeException(e);
+                            throw new InjectionTargetNotFoundException("Cannot load parameter type " + t.getClassName()
+                                    + " of shadow method " + methodName + " in " + shadowOwner, e);
                         }
                     })
                     .toArray(Class<?>[]::new);
@@ -182,11 +190,11 @@ public class ShadowMetadataCollector {
             Type actualReturnType = Type.getType(method.getReturnType());
 
             if (!actualReturnType.equals(expectedReturnType)) {
-                throw new NoSuchMethodError("Method return type mismatch for '" + methodName + "'. Expected " + expectedReturnType.getClassName() + " but found " + actualReturnType.getClassName());
+                throw new InjectionTargetNotFoundException("Method return type mismatch for '" + methodName + "'. Expected " + expectedReturnType.getClassName() + " but found " + actualReturnType.getClassName());
             }
 
         } catch (ClassNotFoundException e) {
-            throw new IllegalStateException("Shadow target class not found: " + targetOwner.replace('/', '.') + " for shadow method " + methodName + " in " + shadowOwner, e);
+            throw new InjectionTargetNotFoundException("Shadow target class not found: " + targetOwner.replace('/', '.') + " for shadow method " + methodName + " in " + shadowOwner, e);
         } catch (NoSuchMethodException e) {
             String args = Arrays.stream(Type.getArgumentTypes(methodDesc)).map(Type::getClassName).collect(Collectors.joining(", "));
             String message = "Shadow target method not found: " + methodName + "(" + args + ") in class " + targetOwner.replace('/', '.') + " for shadow in " + shadowOwner;
@@ -202,7 +210,7 @@ public class ShadowMetadataCollector {
                 }
             } catch (Exception ignored) {
             }
-            throw new IllegalStateException(message, e);
+            throw new InjectionTargetNotFoundException(message, e);
         }
     }
 

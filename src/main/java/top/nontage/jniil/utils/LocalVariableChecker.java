@@ -1,15 +1,26 @@
 package top.nontage.jniil.utils;
 
 
+import top.nontage.jniil.exception.JNIILException;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.MethodNode;
 
 import java.io.IOException;
-import java.lang.instrument.UnmodifiableClassException;
 
+/**
+ * Debugging aid: prints the local variable table of a method.
+ */
 public class LocalVariableChecker {
+    /**
+     * Prints every local variable entry (name, descriptor, slot) of the methods named {@code methodName}
+     * to {@code System.out}.
+     *
+     * @param shouldFillLocals first complete missing entries with {@link LocalVariableTableFiller}
+     * @throws JNIILException if the class file cannot be read (see also
+     *                        {@link LocalVariableTableFiller#fillLocalVariableNames})
+     */
     public static void printLocalVariableSlot(Class<?> clazz, String methodName, boolean shouldFillLocals) {
         try {
             byte[] bytecode;
@@ -33,8 +44,8 @@ public class LocalVariableChecker {
                 }
             }
             System.out.println("===========================\n");
-        } catch (IOException | UnmodifiableClassException e) {
-            throw new RuntimeException(e);
+        } catch (IOException e) {
+            throw new JNIILException("Cannot read the class file of " + clazz.getName(), e);
         }
     }
 }

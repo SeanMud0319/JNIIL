@@ -54,48 +54,68 @@ import java.util.Map;
  * @see top.nontage.jniil.annotations.InjectMethodInfo
  */
 public interface Injectable {
+    /**
+     * Returns the Javassist source inserted into the target method (Standard injection only).
+     *
+     * @param ctMethod the resolved target method
+     * @return Javassist source code, compiled against the class path described by the loader methods below
+     */
     String getInjectSourceCode(CtMethod ctMethod);
 
+    /** @return binary name of the target class, used when {@link #targetType()} returns {@code null} or {@code Object.class} */
     default String targetTypeInternalName() {
         return "";
     }
 
+    /** @return the target class, or {@code null} to use {@link #targetTypeInternalName()} */
     default Class<?> targetType() {
         return null;
     }
 
+    /** @return the target method's name */
     default String targetMethodName() {
         return "";
     }
 
+    /** @return parameter type names, used when {@link #targetMethodParamTypes()} is empty */
     default String[] targetMethodParams() {
         return new String[0];
     }
 
+    /** @return the exact parameter types of the target method; empty means use {@link #targetMethodParams()} */
     default Class<?>[] targetMethodParamTypes() {
         return new Class<?>[0];
     }
 
+    /** @return resolve the target class through the context loader of the thread with this name; empty means the default lookup */
     default String targetTypeThreadName() {
         return "";
     }
 
+    /** @return Standard only: add the loaders of these classes to the compile class path */
     default Class<?>[] appendClassLoader() {
         return new Class<?>[0];
     }
 
+    /** @return Standard only: class directories to add to the compile class path */
     default String[] appendFileLoader() {
         return new String[]{};
     }
 
+    /** @return Standard only: jar files to add to the compile class path */
     default String[] appendJarLoader() {
         return new String[]{};
     }
 
+    /** @return Standard only: class bytes (binary name to bytecode) to add to the compile class path */
     default Map<String, byte[]> appendByteLoader() {
         return new HashMap<>();
     }
 
+    /**
+     * @return Standard only: put the target's loader, the system class path and the hook's loader on the
+     * compile class path (return {@code false} to control the class path completely)
+     */
     default boolean defaultLoader() {
         return true;
     }

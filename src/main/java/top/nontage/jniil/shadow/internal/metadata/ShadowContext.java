@@ -5,6 +5,11 @@ import java.util.HashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
+/**
+ * Shadow metadata and bound target instances.
+ *
+ * <p><b>Internal:</b> not part of the public API; it may change without notice.</p>
+ */
 public class ShadowContext {
     public final Map<FieldKey, ShadowFieldInfo> shadowFields = new HashMap<>();
     public final Map<MethodKey, ShadowMethodInfo> shadowMethods = new HashMap<>();

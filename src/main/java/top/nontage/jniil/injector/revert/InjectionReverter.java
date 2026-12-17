@@ -1,9 +1,10 @@
 package top.nontage.jniil.injector.revert;
 
 import top.nontage.jniil.JNIIL;
+import top.nontage.jniil.exception.ClassRedefinitionException;
+import top.nontage.jniil.injector.base.AbstractMethodInjector;
 import top.nontage.jniil.injector.cache.InjectionCacheProxy;
 
-import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
 
@@ -25,46 +26,73 @@ import java.lang.instrument.UnmodifiableClassException;
  * conditional branches within your injected bytecode rather than modifying the class structure.</p>
  */
 public class InjectionReverter {
-    private static final Instrumentation inst = JNIIL.getInstrumentation();
+    /**
+     * The JVM's {@link Instrumentation}, looked up on every use.
+     *
+     * <p>Not cached in a {@code static final} field: that field is initialized when this class is, and
+     * if that happens before {@code JNIILBootstrap.install()} succeeded (for example between a failed and a
+     * retried install), {@code JNIIL.getInstrumentation()} throws and the JVM marks the whole class as
+     * unusable for the rest of its life.</p>
+     */
+    private static Instrumentation inst() {
+        return JNIIL.getInstrumentation();
+    }
 
     /**
      * Reverts a class to the state represented by the provided {@link InjectionRecord}.
      *
+     * <p>The class gets the bytecode it had right <b>before</b> the injection the record describes. That
+     * record and every later one are dropped from the history, so a record can be applied only once and
+     * the injections after it cannot be reapplied from the history.</p>
+     *
      * @param record The historical record of the class to be restored.
-     * @throws UnmodifiableClassException If the JVM cannot retransform the class.
+     * @throws IllegalArgumentException      If the record is {@code null}, its class was unloaded, it has no
+     *                                       bytecode, or it is no longer part of the history (an earlier
+     *                                       revert went past it).
      * @throws UnsupportedOperationException If JNIIL revert storage is not enabled.
+     * @throws ClassRedefinitionException    If the JVM rejects the bytecode; the class, the cache and the
+     *                                       history are left unchanged.
      */
-    public static void revertInjection(InjectionRecord record) throws UnmodifiableClassException {
+    public static void revertInjection(InjectionRecord record) {
         if (record == null) {
             throw new IllegalArgumentException("InjectionRecord cannot be null");
         }
 
-        if (!JNIIL.isStoreRevertByteCode()) {
-            throw new UnsupportedOperationException("Store Revert not enabled. Use JNIIL.setStoreRevertByteCode(true) to enable.");
-        }
+        AbstractMethodInjector.requireRevertStorage();
 
         Class<?> clazz = record.getType();
+        if (clazz == null) {
+            throw new IllegalArgumentException("Class " + record.getTypeName() + " has been unloaded");
+        }
         byte[] bytes = record.getBytecode();
 
         if (bytes == null || bytes.length == 0) {
             throw new IllegalArgumentException("Bytecode is null or empty");
         }
 
-        ClassFileTransformer transformer = (loader, className, classBeingRedefined, protectionDomain, classfileBuffer) -> {
-            if (classBeingRedefined == clazz) {
-                // Restore cache to the reverted state
-                InjectionCacheProxy.put(clazz, bytes);
-                InjectionCacheProxy.removeNode(className == null ? clazz.getName() : className.replace('/', '.'));
-                return bytes;
+        synchronized (InjectionCacheProxy.lockFor(clazz)) {
+            if (!AbstractMethodInjector.isInHistory(record)) {
+                throw new IllegalArgumentException("Record #" + record.getCount() + " of " + record.getTypeName()
+                        + " is not part of the current history (it was already reverted past)");
             }
-            return null;
-        };
+            apply(clazz, bytes);
+            // The injections recorded from this point on are gone now.
+            AbstractMethodInjector.trimInjectionHistory(record);
+        }
+    }
 
+    private static void apply(Class<?> clazz, byte[] bytes) {
+
+        // The replay transformer serves the cache, so the reverted bytes go there first; that also keeps
+        // the revert in place across later external retransforms. Put the cache back if the JVM refuses.
+        InjectionCacheProxy.ensureReplayTransformer(inst());
+        byte[] previous = InjectionCacheProxy.get(clazz);
+        InjectionCacheProxy.put(clazz, bytes);
         try {
-            inst.addTransformer(transformer, true);
-            inst.retransformClasses(clazz);
-        } finally {
-            inst.removeTransformer(transformer);
+            inst().retransformClasses(clazz);
+        } catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
+            InjectionCacheProxy.restore(clazz, previous);
+            throw new ClassRedefinitionException(clazz, e);
         }
     }
 }

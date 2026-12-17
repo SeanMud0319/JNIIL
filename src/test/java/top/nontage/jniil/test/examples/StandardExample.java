@@ -24,7 +24,7 @@ import top.nontage.jniil.test.target.StandardTarget;
  * <ol>
  *   <li>{@link StandardBeforeExample} - @Before at method entry (prints "Hello World")</li>
  *   <li>{@link StandardParameterExample} - @Before with parameter access ($0, $1)</li>
- *   <li>{@link StandardAtLineExample} - @At(line) at specific source lines (line 20)</li>
+ *   <li>{@link StandardAtLineExample} - @At(line) at specific source lines (line 21)</li>
  * </ol>
  *
  * <p><b>Prerequisite:</b> Target classes must be compiled with debug symbols ({@code -g})
@@ -69,7 +69,7 @@ public class StandardExample {
             // Triggers 'StandardParameterExample' injection: Captures and logs both the instance state ($0.name) and the parameter payload ($1)
             target.setName("Alex");
 
-            // Triggers 'StandardAtLineExample' injection: Inserts a custom log at the designated internal line number (line 20)
+            // Triggers 'StandardAtLineExample' injection: Inserts a custom log at the designated internal line number (line 21)
             target.calculateBirthYear(100);
             System.out.println("=========================================\n");
             /*

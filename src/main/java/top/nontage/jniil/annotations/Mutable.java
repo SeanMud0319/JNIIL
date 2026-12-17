@@ -16,6 +16,7 @@ import java.lang.annotation.Target;
  * This functionality is not guaranteed to work across all JVM implementations or versions.
  * Use with extreme caution.
  */
+@Deprecated
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.FIELD)
 public @interface Mutable {

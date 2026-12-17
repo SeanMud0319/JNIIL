@@ -9,6 +9,7 @@ import java.lang.annotation.Target;
  * Marks a shadow field as view-only.
  * Any attempt to write to this field will result in an error during transformation.
  */
+@Deprecated
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.FIELD)
 public @interface ViewOnly {

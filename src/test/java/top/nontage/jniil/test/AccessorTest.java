@@ -159,10 +159,41 @@ class AccessorTest {
     @Test
     @DisplayName("Test 9: Verify isStatic mismatch throws exception")
     void testIsStaticMismatch() {
-        // This test verifies that the generator validates isStatic against the actual target.
-        // If isStatic is wrong, it should throw an exception.
-        // The correct usage is demonstrated in the other tests.
-        assertTrue(true, "isStatic validation is handled by AccessorGenerator");
+        // "name" is an instance field, but the annotation claims it is static.
+        RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> AccessorFactory.getAccessor(target, WrongStaticAccessor.class));
+
+        String detail = failure.getCause() == null ? failure.toString() : failure.getCause().toString()
+                + " / " + failure.getMessage();
+        assertTrue(detail.contains("Accessor mismatch")
+                        || detail.contains("Failed to generate bytecode"),
+                "expected an isStatic mismatch error, got: " + detail);
+    }
+
+    @Test
+    @DisplayName("Test 9b: Final field setter is rejected")
+    void testFinalFieldSetterRejected() {
+        RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> AccessorFactory.getAccessor(new FinalFieldTarget(), FinalSetterAccessor.class));
+
+        String detail = failure.getMessage() + " / "
+                + (failure.getCause() == null ? "" : failure.getCause().getMessage());
+        assertTrue(detail.contains("final"),
+                "expected the final-field rejection, got: " + detail);
+    }
+
+    public static class FinalFieldTarget {
+        public final int locked = 42;
+    }
+
+    public interface FinalSetterAccessor {
+        @top.nontage.jniil.annotations.Accessor("locked")
+        void setLocked(int value);
+    }
+
+    public interface WrongStaticAccessor {
+        @top.nontage.jniil.annotations.Accessor(value = "name", isStatic = true)
+        String getName();
     }
 
     @Test

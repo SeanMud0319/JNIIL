@@ -24,6 +24,13 @@ import java.lang.annotation.Target;
 public @interface At {
 
     /**
+     * Sentinel value meaning "no opcode configured".
+     *
+     * <p>Only used as the default of {@link #opcode()}; never pass it explicitly.</p>
+     */
+    int UNSET_OPCODE = 114514;
+
+    /**
      * The direct line number to inject at.
      *
      * @return the target line number, or -1 if not using line-based injection
@@ -31,11 +38,12 @@ public @interface At {
     int line() default -1;
 
     /**
-     * The mnemonic of the instruction to search for (e.g., "INVOKEVIRTUAL", "ALOAD").
+     * The opcode to search for, as an {@link org.objectweb.asm.Opcodes} constant (for example
+     * {@code Opcodes.BIPUSH} or {@code Opcodes.INVOKEVIRTUAL}) - <b>not</b> a text mnemonic.
      *
-     * @return the opcode mnemonic
+     * @return the opcode constant, or {@link #UNSET_OPCODE} if not using opcode-based injection
      */
-    int opcode() default 114514;
+    int opcode() default UNSET_OPCODE;
 
     /**
      * An optional identifier to filter the opcode search (e.g., field name, method name, or variable index).

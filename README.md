@@ -411,6 +411,11 @@ BootstrapException (extends IllegalStateException)   JNIILBootstrap.install() fa
   anything changes), `UnsupportedOperationException` for something this configuration or JVM does not offer
   (for example a revert with revert storage off), `IllegalStateException` for use in the wrong state (for
   example `JNIIL.getInstrumentation()` before `install()`).
+- **`UnsafeUtil.force*` checks nothing:** `forceGet`/`forceSet`, their `Unsafe` and `Slow` variants and
+  `forceInvoke` use the receiver, value and arguments as given, because doing what Java would refuse is
+  their purpose. A value of another type or a receiver of another class is written as is; a `null` or too
+  small receiver for an instance field can crash the JVM. Arguments a method handle cannot take fail inside
+  `invokeWithArguments` (`ClassCastException`, `WrongMethodTypeException`).
 - **A failed change leaves no trace:** the class keeps its previous bytecode, and the bytecode cache and revert
   history are unchanged. When one `inject` call applies several hook methods, the ones applied before the
   failure stay applied.
@@ -967,6 +972,10 @@ BootstrapException（繼承 IllegalStateException）   JNIILBootstrap.install() 
 - **標準例外維持標準意義：** `IllegalArgumentException` 表示參數無效（在任何修改之前就檢查）、
   `UnsupportedOperationException` 表示此設定或 JVM 不提供該操作（例如未開啟還原儲存時還原）、
   `IllegalStateException` 表示在錯誤的狀態下使用（例如 `install()` 之前呼叫 `JNIIL.getInstrumentation()`）。
+- **`UnsafeUtil.force*` 不做任何檢查：** `forceGet`/`forceSet`、它們的 `Unsafe` 與 `Slow` 版本、以及
+  `forceInvoke`，都照原樣使用傳入的 receiver、值和參數，因為做 Java 不允許的事正是它們的用途。別的型別的值、
+  別的類別的 receiver 都會照寫；實例欄位傳入 `null` 或太小的 receiver 可能讓 JVM 直接崩潰。method handle
+  接受不了的參數會在 `invokeWithArguments` 內失敗（`ClassCastException`、`WrongMethodTypeException`）。
 - **失敗的修改不留痕跡：** 類別保留原本的 bytecode，bytecode 快取與還原歷史都不變。一次 `inject` 套用多個
   hook 方法時，失敗之前已套用的會保留。
 - `BootstrapException` 刻意**不是** `JNIILException`：它可能在 bootstrap jar 存在之前就被拋出，那時載入 JNIIL

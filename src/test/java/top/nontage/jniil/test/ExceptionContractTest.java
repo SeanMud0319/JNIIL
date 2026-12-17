@@ -21,7 +21,8 @@ import top.nontage.jniil.utils.InjectionUtil;
 import top.nontage.jniil.utils.UnsafeUtil;
 
 import java.io.IOException;
-import java.lang.invoke.MethodType;
+import java.lang.invoke.MethodType;
+import java.lang.invoke.WrongMethodTypeException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -80,15 +81,15 @@ class ExceptionContractTest {
     }
 
     @Test
-    @DisplayName("forceInvoke: bad arguments are rejected before the target runs")
-    void forceInvokeRejectsBadArguments() throws Exception {
+    @DisplayName("forceInvoke: arguments are not pre-checked; the method handle itself rejects what it cannot take")
+    void forceInvokeLeavesArgumentsToTheMethodHandle() throws Exception {
         Method count = Targets.class.getDeclaredMethod("count", int.class);
         int before = Targets.CALLS.get();
 
-        assertThrows(IllegalArgumentException.class, () -> UnsafeUtil.forceInvoke(count, null));
-        assertThrows(IllegalArgumentException.class, () -> UnsafeUtil.forceInvoke(count, null, "x"));
-        assertThrows(IllegalArgumentException.class, () -> UnsafeUtil.forceInvoke(count, null, (Object) null));
-        assertEquals(before, Targets.CALLS.get(), "the target must not run with bad arguments");
+        // No JNIIL check: these come from invokeWithArguments, not an IllegalArgumentException.
+        assertThrows(WrongMethodTypeException.class, () -> UnsafeUtil.forceInvoke(count, null));
+        assertThrows(ClassCastException.class, () -> UnsafeUtil.forceInvoke(count, null, "x"));
+        assertEquals(before, Targets.CALLS.get(), "a handle that cannot take the arguments never calls the target");
 
         // Widening conversions keep working: a short for an int parameter.
         assertEquals(before + 1, UnsafeUtil.forceInvoke(count, null, (short) 1));
@@ -117,17 +118,25 @@ class ExceptionContractTest {
     }
 
     @Test
-    @DisplayName("forceGet/forceSet: invalid receivers and values are IllegalArgumentExceptions")
-    void fieldAccessValidatesArguments() throws Exception {
+    @DisplayName("forceSet/forceGet: values of another type and receivers of another class are used as is")
+    void fieldAccessDoesNotCheck() throws Exception {
         Field value = Targets.class.getDeclaredField("value");
-        assertThrows(IllegalArgumentException.class, () -> UnsafeUtil.forceGet(value, null));
-        assertThrows(IllegalArgumentException.class, () -> UnsafeUtil.forceGet(value, "not a Targets"));
-        assertThrows(IllegalArgumentException.class, () -> UnsafeUtil.forceSet(value, new Targets(), "text"));
-        assertThrows(IllegalArgumentException.class, () -> UnsafeUtil.forceSet(value, new Targets(), null));
-
         Targets target = new Targets();
         UnsafeUtil.forceSet(value, target, 5);
         assertEquals(5, (int) UnsafeUtil.<Integer>forceGet(value, target));
+
+        // A String stored in an Integer field: written as is, no type check.
+        Field boxed = Targets.class.getDeclaredField("boxed");
+        Object text = "not an Integer";
+        UnsafeUtil.forceSet(boxed, target, text);
+        assertSame(text, UnsafeUtil.forceGetUnsafe(boxed, target));
+        UnsafeUtil.forceSetUnsafe(boxed, target, null);
+
+        // A receiver of another class: Targets.value's offset is applied to a Twin, whose only field
+        // sits at the same offset.
+        Twin twin = new Twin();
+        UnsafeUtil.forceSet(value, twin, 9);
+        assertEquals(9, (int) UnsafeUtil.<Integer>forceGet(Twin.class.getDeclaredField("value"), twin));
     }
 
     @Test
@@ -231,6 +240,7 @@ class ExceptionContractTest {
     static class Targets {
         static final AtomicInteger CALLS = new AtomicInteger();
         private int value;
+        private Integer boxed;
 
         private static void throwChecked() throws IOException {
             throw new IOException("from target");
@@ -239,6 +249,11 @@ class ExceptionContractTest {
         private static int count(int ignored) {
             return CALLS.incrementAndGet();
         }
+    }
+
+    /** Same layout as the instance fields of {@link Targets} up to {@code value}. */
+    static class Twin {
+        private int value;
     }
 
     static class ThrowingCtor {

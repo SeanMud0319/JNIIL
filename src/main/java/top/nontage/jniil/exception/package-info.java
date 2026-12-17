@@ -34,8 +34,9 @@
  *   <li><b>Standard Java exceptions keep their standard meaning.</b>
  *     <ul>
  *       <li>{@code IllegalArgumentException}: an invalid argument passed to a public method ({@code null},
- *           an index out of range, a value that does not fit a field, a revert record that is no longer
- *           part of the history). Checked before anything is changed or invoked.</li>
+ *           an index out of range, a revert record that is no longer part of the history). Checked before
+ *           anything is changed or invoked. Not for the {@code UnsafeUtil.force*} field and method
+ *           operations, which check nothing on purpose.</li>
  *       <li>{@code UnsupportedOperationException}: an operation this configuration or JVM does not offer
  *           (a revert while revert storage is disabled, {@code VarHandle} access on Java 8, a
  *           {@code FunctionalInjectable} method that only Standard injection uses).</li>

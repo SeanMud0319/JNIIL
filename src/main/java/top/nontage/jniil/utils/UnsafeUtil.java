@@ -24,9 +24,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li>{@link UnsafeAccessException}: the member could not be resolved, or the underlying
  *       Unsafe/{@code MethodHandle}/{@code VarHandle} operation failed.</li>
- *   <li>{@link IllegalArgumentException}: the arguments cannot be used with the member (wrong count or
- *       type, {@code null} for a primitive, a missing receiver for an instance member). This is checked
- *       before anything runs, so the member is never invoked with bad arguments.</li>
+ *   <li>The {@code force*} field and method operations do <b>not</b> check receivers, values or
+ *       arguments: they exist to do what Java would refuse. A wrong receiver or value is written as is
+ *       (and can crash the JVM); arguments a method handle cannot take fail inside
+ *       {@code invokeWithArguments} ({@code ClassCastException}, {@code WrongMethodTypeException}).</li>
  *   <li>{@link UnsupportedOperationException}: the feature does not exist on this JVM (for example the
  *       {@code VarHandle} methods on Java 8).</li>
  *   <li>Anything thrown by an invoked method or constructor propagates <b>unchanged</b>, including
@@ -176,8 +177,8 @@ public class UnsafeUtil {
      * @param c    declaring class
      * @param name field name
      * @param obj  receiver, ignored (may be {@code null}) for a static field
-     * @throws UnsafeAccessException    if the field does not exist or cannot be read
-     * @throws IllegalArgumentException if {@code obj} is not a valid receiver for an instance field
+     * @throws UnsafeAccessException if the field does not exist or cannot be read
+     * @see #forceGet(Field, Object)
      */
     @SuppressWarnings("unused")
     public static <T> T forceGetSlow(Class<?> c, String name, Object obj) {
@@ -196,9 +197,8 @@ public class UnsafeUtil {
      * Writes a field by name, also when it is hidden by the reflection filter (see
      * {@link #forceGetSlow(Class, String, Object)}).
      *
-     * @throws UnsafeAccessException    if the field does not exist or cannot be written
-     * @throws IllegalArgumentException if {@code obj} is not a valid receiver, or {@code value} does not fit
-     *                                  the field type
+     * @throws UnsafeAccessException if the field does not exist or cannot be written
+     * @see #forceSet(Field, Object, Object)
      */
     @SuppressWarnings("unused")
     public static void forceSetSlow(Class<?> c, String name, Object obj, Object value) {
@@ -225,8 +225,7 @@ public class UnsafeUtil {
      * @param receiver       instance, or {@code null}/a {@code Class} for a static method
      * @param args           arguments
      * @return the method's result ({@code null} for {@code void})
-     * @throws UnsafeAccessException    if the method does not exist
-     * @throws IllegalArgumentException if the arguments do not match {@code methodType}
+     * @throws UnsafeAccessException if the method does not exist
      */
     @SuppressWarnings("UnusedReturnValue")
     public static Object forceInvokeSlow(Class<?> declaringClass, String methodName, MethodType methodType, Object receiver, Object... args) {
@@ -240,36 +239,9 @@ public class UnsafeUtil {
             throw new UnsafeAccessException("Cannot resolve " + (isStatic ? "static " : "") + "method "
                     + declaringClass.getName() + "." + methodName + methodType, e);
         }
-        return invokeTarget(mh, isStatic ? args : prepend(receiver, args), declaringClass.getName() + "." + methodName);
+        return invokeTarget(mh, isStatic ? args : prepend(receiver, args));
     }
 
-
-    /**
-     * Rejects receivers that would make Unsafe read or write outside the object: a raw offset applied to
-     * {@code null} or to an unrelated object is a JVM crash, not an exception.
-     */
-    private static void checkReceiver(Field field, Object obj) {
-        if (Modifier.isStatic(field.getModifiers())) return;
-        if (obj == null) {
-            throw new IllegalArgumentException("Field " + describe(field)
-                    + " is an instance field; a receiver is required");
-        }
-        if (!field.getDeclaringClass().isInstance(obj)) {
-            throw new IllegalArgumentException("Receiver of type " + obj.getClass().getName()
-                    + " does not declare field " + describe(field));
-        }
-    }
-
-    private static void checkValue(Field field, Object value) {
-        Class<?> type = field.getType();
-        boolean fits = type.isPrimitive()
-                ? value != null && wrap(type).isInstance(value)
-                : value == null || type.isInstance(value);
-        if (!fits) {
-            throw new IllegalArgumentException("Cannot store " + (value == null ? "null" : value.getClass().getName())
-                    + " in field " + describe(field) + " of type " + type.getName());
-        }
-    }
 
     private static String describe(Field field) {
         return field.getDeclaringClass().getName() + "." + field.getName();
@@ -278,15 +250,18 @@ public class UnsafeUtil {
     /**
      * Reads a field through Unsafe, ignoring access control and {@code final}.
      *
+     * <p><b>Nothing is checked.</b> The receiver and the value are used as given, which is the point: a
+     * value of another type, or a receiver of another class, is written at the field's offset as is. A
+     * {@code null} receiver for an instance field, or a receiver too small for the offset, reads or writes
+     * outside any object and can crash the JVM.</p>
+     *
      * @param field the field
      * @param obj   receiver, ignored (may be {@code null}) for a static field
      * @return the value, boxed for primitive fields
-     * @throws IllegalArgumentException if {@code obj} is not a valid receiver for an instance field
-     * @throws UnsafeAccessException    if the Unsafe read fails
+     * @throws UnsafeAccessException if the Unsafe read fails
      */
     @SuppressWarnings("unchecked")
     public static <T> T forceGet(Field field, Object obj) {
-        checkReceiver(field, obj);
         try {
             Class<?> type = field.getType();
             if (Modifier.isStatic(field.getModifiers())) {
@@ -305,16 +280,17 @@ public class UnsafeUtil {
     /**
      * Writes a field through Unsafe, ignoring access control and {@code final}.
      *
+     * <p><b>Nothing is checked.</b> The receiver and the value are used as given, which is the point: a
+     * value of another type, or a receiver of another class, is written at the field's offset as is. A
+     * {@code null} receiver for an instance field, or a receiver too small for the offset, reads or writes
+     * outside any object and can crash the JVM.</p>
+     *
      * @param field the field
      * @param obj   receiver, ignored (may be {@code null}) for a static field
-     * @param value new value, boxed for primitive fields
-     * @throws IllegalArgumentException if {@code obj} is not a valid receiver, or {@code value} does not fit
-     *                                  the field type
-     * @throws UnsafeAccessException    if the Unsafe write fails
+     * @param value new value, boxed for primitive fields (a primitive field needs its own wrapper type)
+     * @throws UnsafeAccessException if the Unsafe write fails
      */
     public static void forceSet(Field field, Object obj, Object value) {
-        checkReceiver(field, obj);
-        checkValue(field, value);
         try {
             if (Modifier.isStatic(field.getModifiers())) {
                 Object base = JdkAccess.staticFieldBase(field);
@@ -330,16 +306,14 @@ public class UnsafeUtil {
     }
 
     /**
-     * Reads a reference field with {@code getObject}, without boxing logic. Only for fields of a
-     * reference type; use {@link #forceGet(Field, Object)} for primitives.
+     * Reads a field with {@code getObject}, without boxing logic: the raw slot is returned as a reference.
+     * Meant for fields of a reference type; on a primitive field the bits are taken as a reference, which
+     * can crash the JVM. Nothing is checked, see {@link #forceGet(Field, Object)}.
      *
-     * @throws IllegalArgumentException if the field is primitive or {@code obj} is not a valid receiver
-     * @throws UnsafeAccessException    if the Unsafe read fails
+     * @throws UnsafeAccessException if the Unsafe read fails
      */
     @SuppressWarnings("unused")
     public static Object forceGetUnsafe(Field field, Object obj) {
-        checkReference(field);
-        checkReceiver(field, obj);
         try {
             if (Modifier.isStatic(field.getModifiers())) {
                 Object base = JdkAccess.staticFieldBase(field);
@@ -354,26 +328,14 @@ public class UnsafeUtil {
         }
     }
 
-    private static void checkReference(Field field) {
-        if (field.getType().isPrimitive()) {
-            throw new IllegalArgumentException("Field " + describe(field) + " is primitive ("
-                    + field.getType().getName() + "); use forceGet/forceSet");
-        }
-    }
-
     /**
-     * Writes a reference field with {@code putObject}. Only for fields of a reference type; use
-     * {@link #forceSet(Field, Object, Object)} for primitives.
+     * Writes a field with {@code putObject}: the reference is stored in the slot as is, whatever the field
+     * type. Nothing is checked, see {@link #forceSet(Field, Object, Object)}.
      *
-     * @throws IllegalArgumentException if the field is primitive, {@code obj} is not a valid receiver, or
-     *                                  {@code value} does not fit the field type
-     * @throws UnsafeAccessException    if the Unsafe write fails
+     * @throws UnsafeAccessException if the Unsafe write fails
      */
     @SuppressWarnings("unused")
     public static void forceSetUnsafe(Field field, Object obj, Object value) {
-        checkReference(field);
-        checkReceiver(field, obj);
-        checkValue(field, value);
         try {
             if (Modifier.isStatic(field.getModifiers())) {
                 Object base = JdkAccess.staticFieldBase(field);
@@ -392,8 +354,7 @@ public class UnsafeUtil {
      * {@link #forceGetUnsafe(Field, Object)} by field name, also for fields hidden by the reflection
      * filter.
      *
-     * @throws UnsafeAccessException    if the field does not exist or cannot be read
-     * @throws IllegalArgumentException see {@link #forceGetUnsafe(Field, Object)}
+     * @throws UnsafeAccessException if the field does not exist or cannot be read
      */
     @SuppressWarnings("unused")
     public static Object forceGetUnsafeSlow(Class<?> c, String name, Object obj) {
@@ -412,8 +373,7 @@ public class UnsafeUtil {
      * {@link #forceSetUnsafe(Field, Object, Object)} by field name, also for fields hidden by the
      * reflection filter.
      *
-     * @throws UnsafeAccessException    if the field does not exist or cannot be written
-     * @throws IllegalArgumentException see {@link #forceSetUnsafe(Field, Object, Object)}
+     * @throws UnsafeAccessException if the field does not exist or cannot be written
      */
     @SuppressWarnings("unused")
     public static void forceSetUnsafeSlow(Class<?> c, String name, Object obj, Object value) {
@@ -559,8 +519,9 @@ public class UnsafeUtil {
      * @param obj    receiver, ignored (may be {@code null}) for a static method
      * @param args   arguments
      * @return the method's result ({@code null} for {@code void})
-     * @throws UnsafeAccessException    if the method cannot be resolved through {@code IMPL_LOOKUP}
-     * @throws IllegalArgumentException if {@code obj} or {@code args} do not match the method
+     * @throws UnsafeAccessException if the method cannot be resolved through {@code IMPL_LOOKUP}; the
+     *                               receiver and arguments are not checked, a mismatch fails inside
+     *                               {@code invokeWithArguments}
      */
     public static Object forceInvoke(Method method, Object obj, Object... args) {
         MethodType type = MethodType.methodType(method.getReturnType(), method.getParameterTypes());
@@ -574,44 +535,20 @@ public class UnsafeUtil {
         } catch (ReflectiveOperationException e) {
             throw new UnsafeAccessException("Cannot resolve method " + name + type, e);
         }
-        if (!isStatic && (obj == null || !method.getDeclaringClass().isInstance(obj))) {
-            throw new IllegalArgumentException("Method " + name + " is an instance method; the receiver "
-                    + (obj == null ? "is null" : "of type " + obj.getClass().getName() + " does not declare it"));
-        }
-        return invokeTarget(mh, isStatic ? args : prepend(obj, args), name);
+        return invokeTarget(mh, isStatic ? args : prepend(obj, args));
     }
 
     /**
-     * Checks the arguments against the handle's type, then invokes it. Everything the target throws
-     * propagates unchanged; argument problems are reported before the target runs.
+     * Invokes the handle. Nothing is checked first: what {@code invokeWithArguments} or the target throws
+     * (including a {@code ClassCastException} or {@code WrongMethodTypeException} for arguments the handle
+     * cannot take) propagates unchanged.
      */
-    private static Object invokeTarget(MethodHandle mh, Object[] args, String name) {
+    private static Object invokeTarget(MethodHandle mh, Object[] args) {
         Object[] actual = args == null ? new Object[0] : args;
-        if (!mh.isVarargsCollector()) {
-            checkArguments(mh.type(), actual, name);
-        }
         try {
             return mh.invokeWithArguments(actual);
         } catch (Throwable t) {
             throw UnsafeUtil.<RuntimeException>sneakyThrow(t);
-        }
-    }
-
-    private static void checkArguments(MethodType type, Object[] args, String name) {
-        if (type.parameterCount() != args.length) {
-            throw new IllegalArgumentException(name + " expects " + type.parameterCount()
-                    + " argument(s) " + type + " but got " + args.length);
-        }
-        for (int i = 0; i < args.length; i++) {
-            Class<?> p = type.parameterType(i);
-            Object a = args[i];
-            boolean ok = p.isPrimitive()
-                    ? a != null && widens(primitiveOf(a.getClass()), p)
-                    : a == null || p.isInstance(a);
-            if (!ok) {
-                throw new IllegalArgumentException("Argument " + i + " of " + name + type + " must be "
-                        + p.getName() + " but was " + (a == null ? "null" : a.getClass().getName()));
-            }
         }
     }
 
@@ -622,32 +559,6 @@ public class UnsafeUtil {
 
     private static Class<?> wrap(Class<?> primitive) {
         return MethodType.methodType(primitive).wrap().returnType();
-    }
-
-    private static Class<?> primitiveOf(Class<?> wrapper) {
-        return MethodType.methodType(wrapper).unwrap().returnType();
-    }
-
-    /** Java's primitive identity and widening conversions (JLS 5.1.2), which invokeWithArguments applies. */
-    private static boolean widens(Class<?> from, Class<?> to) {
-        if (!from.isPrimitive()) return false;
-        if (from == to) return true;
-        if (from == boolean.class || to == boolean.class || to == char.class) return false;
-        if (from == char.class) return to == int.class || to == long.class || to == float.class || to == double.class;
-        String order = "BSIJFD";
-        int f = order.indexOf(descriptorChar(from));
-        int t = order.indexOf(descriptorChar(to));
-        return f >= 0 && t > f;
-    }
-
-    private static char descriptorChar(Class<?> primitive) {
-        if (primitive == byte.class) return 'B';
-        if (primitive == short.class) return 'S';
-        if (primitive == int.class) return 'I';
-        if (primitive == long.class) return 'J';
-        if (primitive == float.class) return 'F';
-        if (primitive == double.class) return 'D';
-        return '?';
     }
 
     /**
@@ -688,8 +599,7 @@ public class UnsafeUtil {
      * @param parameterTypes constructor parameter types
      * @param args           constructor arguments
      * @return the new instance
-     * @throws IllegalArgumentException if the constructor exists but {@code args} do not match it, or
-     *                                  {@code clazz} cannot be instantiated (abstract class, interface)
+     * @throws IllegalArgumentException if {@code clazz} cannot be instantiated (abstract class, interface)
      * @throws UnsafeAccessException    if the fallback allocation fails
      */
     public static Object forceNewInstance(Class<?> clazz, Class<?>[] parameterTypes, Object... args) {
@@ -699,7 +609,7 @@ public class UnsafeUtil {
         } catch (ReflectiveOperationException noConstructor) {
             return allocateAndFill(clazz, args);
         }
-        return invokeTarget(constructor, args, clazz.getName() + ".<init>");
+        return invokeTarget(constructor, args);
     }
 
     private static Object allocateAndFill(Class<?> clazz, Object[] args) {

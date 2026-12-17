@@ -104,10 +104,10 @@ installation fails, `install()` throws a `BootstrapException`, which is an `Ille
 
 | Mode         | Requirements                                                                                                   |
 |--------------|----------------------------------------------------------------------------------------------------------------|
-| `NATIVE`     | Bundled JVM natives: **Windows x86-64** and **Linux x86-64** only. No JVM flags needed.                        |
+| `NATIVE`     | Bundled JVM natives: **Windows x86-64**, **Linux x86-64** and **macOS arm64 (Apple Silicon)** only. No JVM flags needed. |
 | `ATTACH_API` | Self-attach must be allowed: `-Djdk.attach.allowAttachSelf=true`. On Java 9+ some JVMs also need the `--add-opens` flags listed in the `JNIILBootstrap` javadoc. |
 
-On any other platform (macOS, ARM, Alpine, minimal JREs) `NATIVE` reports a clear error; use
+On any other platform (Intel Macs, Linux arm64, Alpine, minimal JREs) `NATIVE` reports a clear error; use
 `ATTACH_API` there, or build `jvm-context` with a native library for that platform.
 
 ---
@@ -670,10 +670,10 @@ classloader，JNIIL 會直接中止並說明原因。呼叫 `install()` 的類�
 
 | 模式           | 需求                                                                                                          |
 |----------------|---------------------------------------------------------------------------------------------------------------|
-| `NATIVE`       | 內附原生函式庫只有 **Windows x86-64** 與 **Linux x86-64**，不需要任何 JVM 參數。                              |
+| `NATIVE`       | 內附原生函式庫只有 **Windows x86-64**、**Linux x86-64** 與 **macOS arm64（Apple Silicon）**，不需要任何 JVM 參數。 |
 | `ATTACH_API`   | 需允許 self-attach：`-Djdk.attach.allowAttachSelf=true`；Java 9+ 部分 JVM 還需要 `JNIILBootstrap` javadoc 列出的 `--add-opens`。 |
 
-其他平台（macOS、ARM、Alpine、精簡 JRE）上 `NATIVE` 會直接回報清楚的錯誤，請改用 `ATTACH_API`，或自行
+其他平台（Intel Mac、Linux arm64、Alpine、精簡 JRE）上 `NATIVE` 會直接回報清楚的錯誤，請改用 `ATTACH_API`，或自行
 以該平台的原生函式庫建置 `jvm-context`。
 
 ---

@@ -124,8 +124,8 @@ public class JNIILBootstrap {
         ATTACH_API,
         /**
          * Through the bundled <a href="https://github.com/SeanMud0319/JvmContext">JvmContext</a> native
-         * library (recommended; no start-up flags). Natives are shipped for Windows x86-64 and Linux
-         * x86-64 only.
+         * library (recommended; no start-up flags). Natives are shipped for Windows x86-64, Linux
+         * x86-64 and macOS arm64 (Apple Silicon) only.
          */
         NATIVE
     }
@@ -300,8 +300,8 @@ public class JNIILBootstrap {
     /**
      * Obtains {@link Instrumentation} through the bundled JvmContext native library.
      *
-     * <p>The published JvmContext build currently ships native libraries for Windows x86-64 and
-     * Linux x86-64 only; on any other platform (macOS, ARM, Alpine, ...) this reports a clear message
+     * <p>JvmContext ships native libraries for Windows x86-64, Linux x86-64 and macOS arm64 (Apple
+     * Silicon) only; on any other platform (Intel Macs, Linux arm64, Alpine, ...) this reports a clear message
      * instead of an opaque {@code UnsatisfiedLinkError}. Use {@link MODE#ATTACH_API} there, or build
      * jvm-context with a native library for that platform.</p>
      */
@@ -312,7 +312,7 @@ public class JNIILBootstrap {
         } catch (Throwable t) {
             throw new BootstrapException("MODE.NATIVE is not available on this platform ("
                     + System.getProperty("os.name") + " / " + System.getProperty("os.arch") + "). "
-                    + "The bundled JvmContext natives cover Windows x86-64 and Linux x86-64 only. "
+                    + "The bundled JvmContext natives cover Windows x86-64, Linux x86-64 and macOS arm64 only. "
                     + "Use MODE.ATTACH_API, or build jvm-context with a native library for this platform.", t);
         }
         if (obtained == null) {

@@ -41,7 +41,7 @@ repositories {
 }
 
 dependencies {
-    implementation("top.nontage:jvm-context:1.0.0")
+    implementation("top.nontage:jvm-context:1.1.0")
     implementation("org.javassist:javassist:3.30.2-GA")
     implementation("org.ow2.asm:asm:9.10.1")
     implementation("org.ow2.asm:asm-tree:9.10.1")

@@ -38,7 +38,7 @@ public class ClassInjector {
      * @param target any class whose (non-bootstrap) loader should receive the copy
      * @throws IllegalArgumentException  if either argument is {@code null}
      * @throws InjectionConfigException  if {@code target} was loaded by the bootstrap loader (use
-     *                                   {@link #injectClass(Class)} with an explicit anchor for that)
+     *                                   {@link #injectToBootstrap(Class)} for that)
      * @throws InjectionException        if the class bytes cannot be read, or the loader rejects the copy
      *                                   (for example because it already defines a class with that name)
      */
@@ -53,7 +53,8 @@ public class ClassInjector {
         if (targetLoader == null) {
             throw new InjectionConfigException("Refusing to inject '" + injectClassName
                     + "' into the bootstrap classloader (target '" + target.getName()
-                    + "' was loaded by it). Pass a target that belongs to a named classloader.");
+                    + "' was loaded by it). Pass a target that belongs to a named classloader,"
+                    + " or call injectToBootstrap to target the bootstrap classloader on purpose.");
         }
         define(injectClassName, targetLoader, InjectionUtil.getOriginalClassBytes(injectClassName));
     }
@@ -105,6 +106,52 @@ public class ClassInjector {
         define(injectClassName, targetLoader, originalBytecode);
         if (JNIIL.isClassOutputEnabled()) {
             dumpClass(injectClassName, originalBytecode);
+        }
+    }
+
+    /**
+     * Defines a copy of {@code clazz} in the bootstrap classloader, so code in JDK classes (for example a
+     * hook injected into a {@code java.*} method) can call it.
+     *
+     * <p>The copy can only link against what the bootstrap loader sees: the JDK, and classes already
+     * defined there. Classes it uses from the application must be injected first, in dependency order
+     * (see {@link #injectToBootstrap(Class[])}); otherwise the copy fails with a
+     * {@code NoClassDefFoundError} when it first runs.</p>
+     *
+     * @param clazz the class to copy
+     * @throws IllegalArgumentException if {@code clazz} is {@code null}
+     * @throws InjectionConfigException if {@code clazz} already belongs to the bootstrap classloader
+     * @throws InjectionException       if the class bytes cannot be read, or the bootstrap loader rejects the
+     *                                  copy (for example because it already defines a class with that name)
+     */
+    public static void injectToBootstrap(Class<?> clazz) {
+        if (clazz == null) {
+            throw new IllegalArgumentException("The class to inject is required");
+        }
+        String injectClassName = clazz.getName();
+        if (clazz.getClassLoader() == null) {
+            throw new InjectionConfigException("'" + injectClassName + "' already belongs to the bootstrap classloader");
+        }
+        byte[] originalBytecode = InjectionUtil.getOriginalClassBytes(injectClassName);
+        define(injectClassName, null, originalBytecode);
+        if (JNIIL.isClassOutputEnabled()) {
+            dumpClass(injectClassName, originalBytecode);
+        }
+    }
+
+    /**
+     * Calls {@link #injectToBootstrap(Class)} for each class, in order; stops at the first failure. Pass
+     * the classes a copy depends on before the copy itself.
+     *
+     * @throws IllegalArgumentException if {@code classes} or one of its elements is {@code null}
+     * @throws InjectionException       see {@link #injectToBootstrap(Class)}
+     */
+    public static void injectToBootstrap(Class<?>... classes) {
+        if (classes == null) {
+            throw new IllegalArgumentException("The classes to inject are required");
+        }
+        for (Class<?> clazz : classes) {
+            injectToBootstrap(clazz);
         }
     }
 

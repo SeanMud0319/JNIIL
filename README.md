@@ -371,7 +371,7 @@ classloader as well.
 | `@Mutable` / `@Shadow` / `@ShadowOf` / `@ViewOnly` | Shadow subsystem (experimental, see below) |
 | `@FillLocalVariableTable` | Add missing local-variable entries before injecting |
 | `@InjectClassInfo` | Define a class into a target classloader (requires an explicit anchor) |
-| `ClassInjector` | Programmatic version of `@InjectClassInfo` |
+| `ClassInjector` | Programmatic version of `@InjectClassInfo`; `injectToBootstrap(...)` copies classes into the bootstrap classloader (dependencies first) |
 | `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | Roll back an injection (see [Reverting Injections](#reverting-injections)) |
 | `JNIIL.enableClassOutput(dir)` / `enableMethodOutput(dir)` | Dump instrumented classes for debugging |
 | `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | Bytecode verification switches (an enabled check that fails throws `BytecodeVerifyException`) |
@@ -386,7 +386,8 @@ should not be relied upon.
 ## Error Handling
 
 Every JNIIL method throws **unchecked** exceptions only; `inject(...)`, `InjectionReverter.revertInjection`,
-`InjectionUtil.getOriginalClassBytes` and `ClassInjector.injectClass` declare no checked exceptions.
+`InjectionUtil.getOriginalClassBytes`, `ClassInjector.injectClass` and `ClassInjector.injectToBootstrap` declare no
+checked exceptions.
 
 ```
 JNIILException                         JNIIL could not do what was asked
@@ -928,7 +929,7 @@ String result = accessor.greet("Hello");
 | `@Mutable` / `@Shadow` / `@ShadowOf` / `@ViewOnly` | shadow 子系統（實驗性，見下） |
 | `@FillLocalVariableTable` | 注入前補齊區域變數表 |
 | `@InjectClassInfo` | 把類別定義進目標 classloader（必須明確指定 anchor） |
-| `ClassInjector` | `@InjectClassInfo` 的程式化版本 |
+| `ClassInjector` | `@InjectClassInfo` 的程式化版本；`injectToBootstrap(...)` 把類別複製進 bootstrap classloader（被依賴的類別先放） |
 | `InjectionReverter` / `JNIIL.setStoreRevertByteCode(true)` | 還原注入（見[還原注入](#還原注入)） |
 | `JNIIL.enableClassOutput(dir)` / `enableMethodOutput(dir)` | 匯出注入後的類別以便除錯 |
 | `JNIIL.setBytecodeVerifying(false)` / `setAsmVerifyToggle` / `setJvmVerifyToggle` | bytecode 驗證開關（開啟的檢查失敗時拋出 `BytecodeVerifyException`） |
@@ -942,7 +943,8 @@ String result = accessor.greet("Hello");
 ## 錯誤處理
 
 JNIIL 的方法只會拋出 **unchecked** 例外；`inject(...)`、`InjectionReverter.revertInjection`、
-`InjectionUtil.getOriginalClassBytes`、`ClassInjector.injectClass` 都不宣告 checked 例外。
+`InjectionUtil.getOriginalClassBytes`、`ClassInjector.injectClass`、`ClassInjector.injectToBootstrap` 都不宣告
+checked 例外。
 
 ```
 JNIILException                         JNIIL 無法完成要求的動作

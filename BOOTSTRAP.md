@@ -229,21 +229,21 @@ Before the rewrite, `--sun-misc-unsafe-memory-access=deny` failed while acquirin
 (`UnsupportedOperationException: staticFieldOffset`) and `--illegal-native-access=deny` made
 `MODE.NATIVE` unusable.
 
-### Known limitation: `MODE.NATIVE` and `JAVA_HOME` on Linux
+### `MODE.NATIVE` and `JAVA_HOME`
 
-The Linux library of `jvm-context` (1.0.0 and 1.1.0) resolves `libinstrument.so` from the **`JAVA_HOME` environment variable**, not from
-the running JVM's `java.home`. If `JAVA_HOME` points at a different JDK than the JVM that calls
-`install()`, the wrong `libinstrument.so` is loaded, `Agent_OnAttach` returns `-2`, and JNIIL reports
-`MODE.NATIVE is not available on this platform (…)`. Windows is not affected.
+`jvm-context` loads `libinstrument` from the directory of the running JVM first and only then from
+`JAVA_HOME`. With `jvm-context` 1.0.0 and 1.1.0, JNIIL's CI still saw `Agent_OnAttach` fail with `-2` on
+Linux when the test JVM (the Java 8 toolchain) differed from `JAVA_HOME`, and JNIIL then reported
+`MODE.NATIVE is not available on this platform (…)`.
 
-Consequences:
+`jvm-context` 1.1.1 (used since JNIIL 2.0.2) ships libraries built by CI. Its CI tests every platform and
+Java version with `JAVA_HOME` pointing at a different JDK than the test JVM, and its Linux search also
+covers a Java 8 started through `jre/bin/java`.
 
-- On Linux, start the process with `JAVA_HOME` pointing at the JDK that runs it (containers usually do
-  this already).
-- The test suite therefore runs on the JVM that runs Gradle instead of on the Java 8 toolchain
+- JNIIL's own test suite still runs on the JVM that runs Gradle instead of on the Java 8 toolchain
   (`build.gradle` sets `javaLauncher` to the Gradle JVM); the compiled output still targets Java 8.
-- Where `JAVA_HOME` cannot be controlled, use `MODE.ATTACH_API` (needs
-  `-Djdk.attach.allowAttachSelf=true`).
+- If `install()` still reports `-2`, start the process with `JAVA_HOME` pointing at the JDK that runs it,
+  or use `MODE.ATTACH_API` (needs `-Djdk.attach.allowAttachSelf=true`).
 
 ### Default / App ClassLoader
 
